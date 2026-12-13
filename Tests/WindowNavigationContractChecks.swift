@@ -144,12 +144,15 @@ struct WindowNavigationContractChecks {
         ]
         controller.toggle()
         try await eventually("menu-bar anchor can show home") { popover.isShown }
+        try check(popover.contentSize == NSSize(width: 320, height: 480), "AC-020: compact home dimensions")
         for (name, open) in routes {
             latchStatusButton()
             open()
             try await eventually("opening \(name) displays its window") { try currentWindow()?.isVisible == true }
             try check(statusButtonIsReleased(), "Opening \(name) releases the status button")
             guard let window = try currentWindow() else { throw NavigationCheckFailure(message: "No \(name) window") }
+            let size = name == "detail" ? NSSize(width: 350, height: 500) : NSSize(width: 320, height: 480)
+            try check(window.contentView?.bounds.size == size, "AC-020: \(name) content has size \(size)")
             try check(window.styleMask.contains(.borderless), "\(name) uses the shared borderless panel shell")
             try check(!window.styleMask.contains(.titled), "\(name) does not show a native title bar")
             try check(window.isOpaque == false, "\(name) keeps the panel surface transparent outside its rounded content")
@@ -237,6 +240,13 @@ struct WindowNavigationContractChecks {
         guard let failedSettingsWindow = try currentWindow() else {
             throw NavigationCheckFailure(message: "Missing settings failure fixture")
         }
+        // Unmodified settings must close without a write. Exercise the failure
+        // guard with an actual edit, not an artificial save of an unchanged draft.
+        guard let threshold = textFields(in: failedSettingsWindow.contentView!).first(where: { $0.isEditable }) else {
+            throw NavigationCheckFailure(message: "Missing threshold field")
+        }
+        try editText("39", in: threshold, window: failedSettingsWindow)
+        try await settle()
         repository.failSettingsWrites = true
         let beforeSettingsFailure = store.settings
         failedSettingsWindow.performClose(nil)
@@ -277,13 +287,20 @@ struct WindowNavigationContractChecks {
         try await settle()
         repository.failSettingsWrites = true
         guard let discardWindow = try currentWindow() else { throw NavigationCheckFailure(message: "Missing discard fixture") }
+        let savedAfterRetry = store.settings
+        try check(savedAfterRetry.defaultLowBalanceThreshold == 39, "Retry saved the edited threshold")
+        guard let nextThreshold = textFields(in: discardWindow.contentView!).first(where: { $0.isEditable }) else {
+            throw NavigationCheckFailure(message: "Missing discard threshold field")
+        }
+        try editText("41", in: nextThreshold, window: discardWindow)
+        try await settle()
         discardWindow.performClose(nil)
         try await settle()
         let discardGate: RelayPageCloseHandler? = try field("auxiliaryCloseHandler", in: controller)
         discardGate?.confirmDiscard = { _ in true }
         try check(press("放弃更改", in: discardWindow.contentView!), "Actual discard button has an accessibility action")
         try await eventually("discard exits settings despite persistent save failure") { try currentWindow() == nil && popover.isShown }
-        try check(store.settings == beforeSettingsFailure, "Discard does not write the settings draft")
+        try check(store.settings == savedAfterRetry, "Discard does not write the settings draft")
         repository.failSettingsWrites = false
 
         // Verify SwiftUI observes changes while the real detail window stays open.

@@ -221,5 +221,29 @@ enum UnfinishedFeatureChecks {
         catch is CancellationError {}
         let preserved = try await credentials.read(reference: account.credentialReference)
         try check(try repository.account(id: account.id) == account && preserved == secret, "Cancelled edit rolls back the credential and preserves all original preferences")
+
+        for deleting in [false, true] {
+            await credentials.pauseNextSave()
+            let staleEdit = Task { @MainActor in
+                try await service.updateAccount(accountID: account.id, displayName: "stale", lowBalanceThreshold: 1,
+                    replacementCredential: ProviderCredential(secret: "pending-fixture", pipioUserID: "1"))
+            }
+            await credentials.waitUntilPaused()
+            if deleting { try await service.deleteAccount(id: account.id) }
+            else { try service.setEnabled(accountID: account.id, enabled: false) }
+            await credentials.resumeSave()
+            do { try await staleEdit.value; throw NSError(domain: "Stale account edit committed", code: 1) }
+            catch AccountServiceError.accountChanged {}
+            if deleting {
+                let count = await credentials.count()
+                try check(try repository.account(id: account.id) == nil && repository.syncData().deletedAccountIDs[account.id] != nil && count == 0,
+                          "A late credential write cannot resurrect a deleted account or its credential")
+            } else {
+                let original = try await credentials.read(reference: account.credentialReference)
+                try check(try repository.account(id: account.id)?.isEnabled == false && original == secret,
+                          "A stale edit preserves the newer configuration and compensates only its own write")
+            }
+        }
+        print("PASSED: suspended edits cannot undo a concurrent disable or deletion")
     }
 }

@@ -454,7 +454,7 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
     }
 
     private func showConsumptionOverviewWindow() {
-        presentAuxiliaryWindow(title: "消费总览", size: NSSize(width: RelayVisualStyle.panelWidth, height: 480)) {
+        presentAuxiliaryWindow(title: "消费总览", size: NSSize(width: RelayVisualStyle.panelWidth, height: RelayVisualStyle.panelHeight)) {
             ConsumptionOverviewView(store: self.store, onClose: { [weak self] in self?.closeAuxiliaryWindow() })
         }
     }

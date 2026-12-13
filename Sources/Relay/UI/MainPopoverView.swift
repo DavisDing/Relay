@@ -56,9 +56,6 @@ public struct MainPopoverView: View {
     private func compactMoney(_ value: Decimal?, currency: Currency) -> String {
         amount(value.map { RelayNumberFormatter.compactMoney($0, currency: currency) } ?? "—")
     }
-    private var todaySpend: Decimal? {
-        store.todaySpendTotalCNY.isComplete ? store.todaySpendTotalCNY.value?.amount : nil
-    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -97,7 +94,7 @@ public struct MainPopoverView: View {
     private var header: some View {
         HStack(spacing: 9) {
             Image(systemName: "bolt.fill").font(.system(size: 16))
-            Text("Relay").font(.system(size: 16, weight: .semibold)).tracking(-0.4)
+            Text("Relay").font(.system(size: 16, weight: .semibold))
                 .contextMenu {
                     Button("设置…", action: onPresentSettings)
                     Divider()
@@ -118,7 +115,9 @@ public struct MainPopoverView: View {
     }
 
     private var dashboard: some View {
-        VStack(spacing: 0) {
+        let results = sites
+        let origins = Dictionary(grouping: visibleParents, by: \.kind).mapValues { Set($0.map(SiteAccountGroup.identity)) }
+        return VStack(spacing: 0) {
             if visibleParents.contains(where: { $0.kind != .workbuddy2api }) { spendingSummary }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
@@ -127,7 +126,7 @@ public struct MainPopoverView: View {
                             .font(.system(size: 11)).foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    siteToolbar
+                    siteToolbar(results)
                     ForEach(Array(store.gatewayNotices.enumerated()), id: \.offset) { _, notice in
                         Label(notice, systemImage: "info.circle")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -140,13 +139,15 @@ public struct MainPopoverView: View {
                             Button("清除") { self.accountGroup = nil }.buttonStyle(RelayTextButtonStyle())
                         }
                     }
-                    if sites.isEmpty {
+                    if results.isEmpty {
                         Text("没有匹配的站点或账户").font(.callout).foregroundStyle(.secondary)
                         Button("清除筛选") { accountSearch = ""; accountGroup = nil }
                             .buttonStyle(RelayTextButtonStyle())
                     }
                     LazyVStack(spacing: 2) {
-                        ForEach(sites) { site in siteGroup(site) }
+                        ForEach(results) { site in
+                            siteGroup(site, showAddress: (origins[site.kind]?.count ?? 0) > 1)
+                        }
                     }
                 }
                 .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 6)
@@ -155,58 +156,61 @@ public struct MainPopoverView: View {
     }
 
     private var spendingSummary: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if let onPresentConsumptionOverview { onPresentConsumptionOverview() }
-                else { showConsumptionOverview = true }
-            } label: {
-                HStack(alignment: .center, spacing: 0) {
-                    VStack(spacing: 7) {
-                        Text("今日消费").font(.system(size: 11)).foregroundStyle(.secondary)
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+        let total = store.todaySpendTotalCNY
+        let todaySpend = total.isComplete ? total.value?.amount : nil
+        return Button {
+            if let onPresentConsumptionOverview { onPresentConsumptionOverview() }
+            else { showConsumptionOverview = true }
+        } label: {
+            HStack(alignment: .center, spacing: 0) {
+                VStack(spacing: 7) {
+                    Text("今日消费").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        if todaySpend != nil && !homeAmountsHidden {
                             Text(store.settings.baseCurrency.symbol)
                                 .font(.system(size: 18)).foregroundStyle(.secondary)
-                            Text(amount(todaySpend.map(RelayNumberFormatter.decimal) ?? "—"))
-                                .font(.system(size: 32, weight: .semibold)).tracking(-1)
                         }
-                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                        Text(todaySpend == nil ? "消费数据不完整，暂不合计"
-                             : "\(visibleParents.filter { $0.isEnabled && $0.kind != .workbuddy2api }.count) 个计费账户 · \(store.settings.baseCurrency.rawValue)")
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
-                            .lineLimit(1).minimumScaleFactor(0.8)
+                        Text(amount(todaySpend.map(RelayNumberFormatter.decimal) ?? "—"))
+                            .font(RelayVisualStyle.amountFont)
                     }
-                    .frame(maxWidth: .infinity)
-                    VStack(spacing: 6) {
-                        if !homeAmountsHidden {
-                            RelaySpendSparkline(values: store.dashboardSpendTrend)
-                                .frame(height: 42)
-                            Text("近 7 日").font(.system(size: 9)).foregroundStyle(.tertiary)
-                        }
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                    Text(todaySpend == nil ? "消费数据不完整，暂不合计"
+                         : "\(visibleParents.filter { $0.isEnabled && $0.kind != .workbuddy2api }.count) 个计费账户 · \(store.settings.baseCurrency.rawValue)")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .frame(maxWidth: .infinity)
+                VStack(spacing: 6) {
+                    if !homeAmountsHidden {
+                        RelaySpendSparkline(values: store.dashboardSpendTrend)
+                            .frame(height: 42)
+                        Text("近 7 日").font(.caption2).foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: .infinity)
                 }
-                .padding(.vertical, 6)
-                .overlay(alignment: .trailing) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.tertiary).accessibilityHidden(true)
-                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(RelayCardButtonStyle())
-            .accessibilityLabel("今日消费 " + money(todaySpend, currency: store.settings.baseCurrency))
-            .accessibilityHint("打开当日与月度消费总览")
+            .padding(.vertical, 10)
+            .overlay(alignment: .trailing) {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary).padding(.trailing, 8).accessibilityHidden(true)
+            }
         }
-        .padding(.horizontal, 16).padding(.bottom, 10)
-        .overlay(alignment: .bottom) { Divider().padding(.horizontal, 16).opacity(0.5) }
+        .buttonStyle(RelayCardButtonStyle())
+        .relayContentSurface()
+        .accessibilityLabel("今日消费")
+        .accessibilityValue(homeAmountsHidden ? "已隐藏" : todaySpend == nil ? "数据不完整，暂不合计" : money(todaySpend, currency: store.settings.baseCurrency))
+        .accessibilityHint("打开当日与月度消费总览")
+        .padding(.horizontal, 12).padding(.bottom, 4)
     }
 
-    private var siteToolbar: some View {
+    private func siteToolbar(_ sites: [SiteAccountGroup]) -> some View {
         HStack(spacing: 8) {
-            Text("站点").font(.system(size: 12, weight: .semibold))
-            Text("\(sites.count) 个站点 · \(sites.reduce(0) { $0 + $1.accounts.count }) 个账户")
-                .font(.system(size: 9)).foregroundStyle(.secondary)
-            Spacer()
-            Text("余额 / 积分").font(.system(size: 9)).foregroundStyle(.secondary)
+            Text("\(sites.count) 个站点").font(RelayVisualStyle.sectionFont).accessibilityAddTraits(.isHeader)
+            Text("\(sites.reduce(0) { $0 + $1.matchingAccounts.count }) 个账户")
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 0)
+            Text("余额 / 积分").font(.caption2).foregroundStyle(.secondary)
             Button {
                 withAnimation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation) {
                     showSearch.toggle()
@@ -233,8 +237,12 @@ public struct MainPopoverView: View {
         .padding(.horizontal, 8)
     }
 
-    private func siteGroup(_ site: SiteAccountGroup) -> some View {
+    private func siteGroup(_ site: SiteAccountGroup, showAddress: Bool) -> some View {
         let expanded = site.accounts.count > 1 && expandedSites.contains(site.id)
+        let title = site.kind == .workbuddy2api && site.parents.count == 1 ? site.parents[0].name
+            : showAddress ? site.address : site.kind.displayName
+        let consumption = siteConsumption(site)
+        let (balance, fullBalance) = siteValues(site)
         return VStack(spacing: 0) {
             HStack(spacing: 3) {
                 Button {
@@ -248,17 +256,16 @@ public struct MainPopoverView: View {
                     HStack(spacing: 11) {
                         RelayProviderIcon(kind: site.kind, size: 28)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(site.kind == .workbuddy2api && site.parents.count == 1 ? site.parents[0].name : site.kind.displayName)
-                                .font(.system(size: 12, weight: .medium)).lineLimit(1)
-                            Text(siteConsumption(site) + " · \(site.accounts.count) 个账户")
-                                .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+                            Text(title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            Text(consumption + " · \(site.accounts.count) 个账户")
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.9)
                         }
                         Spacer(minLength: 6)
-                        Text(siteValue(site)).font(.system(size: 13, weight: .medium))
+                        Text(balance).font(.body.weight(.medium))
                             .foregroundStyle(.primary).monospacedDigit()
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .layoutPriority(1)
-                            .help(siteValue(site, compact: false))
+                            .help(fullBalance)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -266,9 +273,9 @@ public struct MainPopoverView: View {
                     .padding(.horizontal, 10).padding(.vertical, 9)
                 }
                 .buttonStyle(RelayCardButtonStyle())
-                .help(site.address)
-                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(siteConsumption(site))，\(site.kind == .workbuddy2api ? "可用积分" : "余额") \(siteValue(site, compact: false))")
-                .accessibilityValue(site.accounts.count == 1 ? "打开账户详情" : expanded ? "已展开" : "已折叠")
+                .help(site.kind.displayName + " · " + site.address)
+                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)，\(site.kind == .workbuddy2api ? "可用积分" : "余额") \(fullBalance)")
+                .accessibilityValue(site.accounts.count == 1 ? "" : expanded ? "已展开" : "已折叠")
                 .accessibilityHint(site.accounts.count == 1 ? "打开账户详情" : "展开或收起此站点的账户")
             }
             .contextMenu {
@@ -286,34 +293,26 @@ public struct MainPopoverView: View {
                 Label("\(site.warningCount) 个账户需关注", systemImage: "exclamationmark.triangle")
                     .font(.system(size: 10, weight: .medium)).foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 13).padding(.bottom, 11)
+                    .padding(.leading, 49).padding(.bottom, 8)
                     .help(site.accounts.compactMap { healthMessage($0) }.joined(separator: "；"))
             }
         }
         .background {
             if expanded {
-                RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor))
-            }
-        }
-        .overlay {
-            if expanded {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.2), lineWidth: 0.5)
-                    .allowsHitTesting(false)
+                Color.clear.relayContentSurface()
             }
         }
     }
 
-    private func siteValue(_ site: SiteAccountGroup, compact: Bool = true) -> String {
+    private func siteValues(_ site: SiteAccountGroup) -> (compact: String, full: String) {
+        if homeAmountsHidden { return ("••••", "••••") }
         if site.kind == .workbuddy2api {
-            let credits = store.creditTotal(accountIDs: site.enabledParentIDs)
-            return amount(credits.value.map {
-                (compact ? RelayNumberFormatter.compactDecimal($0) : RelayNumberFormatter.decimal($0)) + " 积分"
-            } ?? "—")
+            guard let credits = store.creditTotal(accountIDs: site.enabledParentIDs).value else { return ("—", "—") }
+            return (RelayNumberFormatter.compactDecimal(credits) + " 积分", RelayNumberFormatter.decimal(credits) + " 积分")
         }
         let total = store.balanceTotal(forAccountIDs: site.enabledParentIDs)
         let value = total.isComplete ? total.value?.amount : nil
-        return compact ? compactMoney(value, currency: store.settings.baseCurrency)
-            : money(value, currency: store.settings.baseCurrency)
+        return (compactMoney(value, currency: store.settings.baseCurrency), money(value, currency: store.settings.baseCurrency))
     }
 
     private func siteConsumption(_ site: SiteAccountGroup) -> String {
@@ -339,7 +338,11 @@ public struct MainPopoverView: View {
     }
 
     private func accountRow(_ account: AccountModel) -> some View {
-        HStack(spacing: 3) {
+        let consumption = account.kind == .workbuddy2api ? "消耗未提供"
+            : "今日消耗 " + money(account.todaySpend, currency: account.currency)
+        let health = healthPresentation(account)
+        let fullValue = accountValue(account, compact: false)
+        return HStack(spacing: 3) {
             Button { highlightedAccountID = account.id; onPresentDetail(account) } label: {
                 HStack(spacing: 10) {
                     Text(String(account.name.prefix(1)))
@@ -352,28 +355,27 @@ public struct MainPopoverView: View {
                             if AccountOrganizationService.configuration(for: account, in: store.accountConfigurations)?.isPinned == true {
                                 Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(.secondary)
                             }
-                            if let message = healthMessage(account) {
+                            if let message = health.summary {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .font(.system(size: 9)).foregroundStyle(statusColor(account.status))
                                     .help(message).accessibilityLabel(message)
                             }
                         }
-                        Text(account.kind == .workbuddy2api ? "消耗未提供"
-                             : "今日消耗 " + money(account.todaySpend, currency: account.currency))
+                        Text(consumption)
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
                     Text(accountValue(account))
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.primary).monospacedDigit().lineLimit(1)
-                        .layoutPriority(1).help(accountValue(account, compact: false))
+                        .layoutPriority(1).help(fullValue)
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
             }
             .buttonStyle(RelayCardButtonStyle())
-            .help(healthPresentation(account).detail)
-            .accessibilityLabel("查看 \(account.name) 的详情与走势，\(account.kind == .workbuddy2api ? "可用积分" : "余额") \(accountValue(account, compact: false))")
-            .accessibilityValue(healthPresentation(account).detail)
+            .help(health.detail)
+            .accessibilityLabel("查看 \(account.name) 的详情与走势，\(consumption)，\(account.kind == .workbuddy2api ? "可用积分" : "余额") \(fullValue)")
+            .accessibilityValue(health.detail)
         }
         .foregroundStyle(highlightedAccountID == account.id ? Color.accentColor : Color.primary)
         .background(highlightedAccountID == account.id ? Color.accentColor.opacity(0.08) : Color.clear,
@@ -408,16 +410,18 @@ public struct MainPopoverView: View {
     private var footer: some View {
         VStack(spacing: 8) {
             HStack(spacing: 5) {
-                Image(systemName: store.isRefreshing ? "arrow.triangle.2.circlepath" : "clock").font(.system(size: 9))
+                if store.isRefreshing { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+                else { Image(systemName: "clock").accessibilityHidden(true) }
                 Text(store.isRefreshing ? "正在刷新" : store.lastSyncedAt.map { "已更新 · " + $0.formatted(date: .omitted, time: .shortened) } ?? "尚未刷新")
                 Spacer()
                 Text("每 \(max(1, store.settings.refreshIntervalSeconds / 60)) 分钟自动刷新")
             }
-            .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             Divider().opacity(0.6)
             HStack(spacing: 12) {
                 Button(action: onPresentAddAccount) { Label("添加账户", systemImage: "plus") }
-                    .buttonStyle(RelaySecondaryCapsuleButtonStyle()).disabled(!store.storageAvailability.isAvailable)
+                    .buttonStyle(RelayCapsuleButtonStyle(store.accounts.isEmpty ? .primary : .secondary))
+                    .disabled(!store.storageAvailability.isAvailable)
                 Spacer()
                 Button {
                     if store.isRefreshing { store.cancelRefreshes() }
@@ -437,9 +441,9 @@ public struct MainPopoverView: View {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 30)).foregroundStyle(.orange)
             Text("本地数据未能载入").font(.headline)
             Text(store.storageAvailability.message ?? "请稍后重新读取。").font(.callout).foregroundStyle(.secondary)
-            Button("重新读取") { store.retryOpeningStorage() }.buttonStyle(RelayPrimaryCapsuleButtonStyle())
+            Button("重新读取") { store.retryOpeningStorage() }.buttonStyle(RelayCapsuleButtonStyle(.primary))
             if store.storageAvailability == .unavailable(.corruptData) {
-                Button("从备份恢复…") { showStorageRecovery = true }.buttonStyle(RelaySecondaryCapsuleButtonStyle())
+                Button("从备份恢复…") { showStorageRecovery = true }.buttonStyle(RelayCapsuleButtonStyle(.secondary))
             }
         }
         .multilineTextAlignment(.center).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -451,8 +455,13 @@ public struct MainPopoverView: View {
             Text(hidden ? "所有账户均已隐藏" : "从一个账户开始").font(.system(size: 20, weight: .semibold))
             Text(hidden ? "账户仍在后台刷新，可在设置的账户管理中取消隐藏。" : "连接 Pipio、DeepSeek 或 workbuddy2api，集中查看余额与用量。凭据仅留在本机。")
                 .font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button(hidden ? "管理账户" : "添加账户", action: hidden ? (onPresentAccountManagement ?? onPresentSettings) : onPresentAddAccount)
-                .buttonStyle(RelayPrimaryCapsuleButtonStyle())
+            if store.pendingCredentialCleanupCount > 0 {
+                Text(AccountServiceError.cleanupPending.localizedDescription).font(.caption).foregroundStyle(.secondary)
+            }
+            if hidden || store.pendingCredentialCleanupCount > 0 {
+                Button("管理账户", action: onPresentAccountManagement ?? onPresentSettings)
+                    .buttonStyle(RelayCapsuleButtonStyle(.primary))
+            }
         }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

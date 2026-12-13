@@ -47,7 +47,7 @@ public struct SyncConflictView: View {
             HStack {
                 Spacer()
                 Button("关闭", action: onDismiss)
-                    .buttonStyle(RelaySecondaryCapsuleButtonStyle())
+                    .buttonStyle(RelayCapsuleButtonStyle(.secondary))
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -74,7 +74,7 @@ public struct SyncConflictView: View {
 
     private func conflictContent(_ report: SyncConflictReport) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("冲突未决时会保留本机与所有 iCloud 版本。请选择处理方式后，才会产生 resolution。")
+            Text("请选择要保留的版本。选择前，本机和 iCloud 的各个版本都会保留。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -133,7 +133,7 @@ public struct SyncConflictView: View {
     private func resolutionSummary(_ resolution: SyncResolutionResult) -> String {
         switch resolution.decision {
         case .keepLocal:
-            return "已选择本机版本。远端候选仍保留，待上层明确处理文件生命周期。"
+            return "已选择本机版本。其他版本仍保留。"
         case .keepRemote:
             return "已选择最新远端版本。其他候选仍保留，未自动删除冲突文件。"
         case .acceptMerged:

@@ -1,16 +1,30 @@
 import Foundation
 
 private struct FormPreferencesAdapter: ProviderAdapter {
-    var kind: ProviderKind { .pipio }
+    var kind: ProviderKind = .pipio
+    var duringValidation: (@MainActor @Sendable (UUID) async throws -> Void)?
     func fetchAccountRate(for account: AccountConfiguration, credential: ProviderCredential) async throws -> AccountRate {
         AccountRate(accountID: account.id, source: .providerNativeCurrency, nativeCurrency: .cny)
     }
-    func validateAccount(_ account: AccountConfiguration, credential: ProviderCredential) async throws {}
+    func validateAccount(_ account: AccountConfiguration, credential: ProviderCredential) async throws {
+        try await duringValidation?(account.id)
+    }
     func fetchSnapshot(for account: AccountConfiguration, credential: ProviderCredential, rate: AccountRate,
                        now: Date, calendar: Calendar) async throws -> ProviderSnapshot {
         ProviderSnapshot(accountID: account.id, balance: MoneyValue(amount: 50, currency: .cny),
                          todaySpend: MoneyValue(amount: 2, currency: .cny), monthSpend: MoneyValue(amount: 10, currency: .cny),
                          requestCount: nil, capabilities: [.balance, .monthlyUsage], freshness: .fresh, fetchedAt: now, rate: rate)
+    }
+}
+
+private actor RetryCleanupCredentials: CredentialStore {
+    private var fail = true
+    var removed: [String] = []
+    func save(_ credential: ProviderCredential, reference: String) async throws {}
+    func read(reference: String) async throws -> ProviderCredential { throw CredentialStoreError.notFound }
+    func delete(reference: String) async throws {
+        if fail { fail = false; throw CredentialStoreError.writeFailed }
+        removed.append(reference)
     }
 }
 
@@ -51,6 +65,10 @@ enum AccountFormPreferencesChecks {
         func require(_ condition: Bool, _ message: String) throws {
             if !condition { throw NSError(domain: "AccountFormPreferencesChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
         }
+        try await checkWritesAndDefaults()
+        try await checkDeletionDuringValidation()
+        try await checkDestinationChange()
+        try await checkCleanupRetry()
         let repository = FormPreferencesRepository()
         let credentials = InMemoryCredentialStore()
         let service = AccountService(repository: repository, credentialStore: credentials,
@@ -136,5 +154,158 @@ enum AccountFormPreferencesChecks {
             throw NSError(domain: "Expected unsupported gateway budget", code: 1)
         } catch AccountPreferencesError.unsupportedBudget {}
         print("PASSED: add/edit atomic preferences, validation preservation, unchanged secrets, credential rollback and gateway limits")
+    }
+
+    private static func check(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
+        if try !value() { throw NSError(domain: "AccountFormPreferencesChecks", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+    }
+
+    private static func checkWritesAndDefaults() async throws {
+        let repo = InMemoryLocalRepository()
+        let baseline = RelaySettings(defaultLowBalanceThreshold: 53, historyRetention: .oneMonth)
+        try repo.updateSettings(baseline)
+        let service = AccountService(repository: repo, credentialStore: InMemoryCredentialStore(),
+                                     adapters: .init(adapters: [FormPreferencesAdapter()]))
+        func add(_ threshold: Decimal? = nil) async throws -> AccountConfiguration {
+            try await service.addAccount(AccountDraft(displayName: "fixture", providerKind: .pipio,
+                baseURL: "https://a.invalid", credential: ProviderCredential(secret: "fixture", pipioUserID: "1"),
+                lowBalanceThreshold: threshold))
+        }
+        let account = try await add()
+        let explicit = try await add(0)
+        try check(account.lowBalanceThreshold == 53 && explicit.lowBalanceThreshold == 0,
+                  "Same-currency additions inherit the saved default, unless explicitly overridden")
+        var foreign = baseline
+        foreign.baseCurrency = .usd
+        try repo.updateSettings(foreign)
+        let differentCurrency = try await add()
+        try check(differentCurrency.lowBalanceThreshold == 20, "Do not convert an unrelated currency preference without a conversion policy")
+        try repo.updateSettings(baseline)
+        try check(MoneyValue.parseThreshold(" 0.25 ") == 0.25 && MoneyValue.parseThreshold("3usd") == nil &&
+                  MoneyValue.parseThreshold("1000000000000") != nil && MoneyValue.parseThreshold("-1") == nil,
+                  "Threshold parser accepts bounded full numbers only")
+        let before = try repo.syncData()
+        for invalid: Decimal in [-1, 1_000_000_000_001, .nan] {
+            do { _ = try await add(invalid); throw FormPreferencesFailure.injected }
+            catch AccountServiceError.invalidThreshold {}
+            do {
+                try await service.updateAccount(accountID: account.id, displayName: "bad", lowBalanceThreshold: invalid)
+                throw FormPreferencesFailure.injected
+            } catch AccountServiceError.invalidThreshold {}
+            var remote = account
+            remote.lowBalanceThreshold = invalid
+            do {
+                try repo.mergeSyncData(RelaySyncData(accounts: [remote], snapshots: [], dailyUsage: [], settings: baseline))
+                throw FormPreferencesFailure.injected
+            } catch LocalRepositoryError.corruptData {}
+        }
+        try check(try repo.syncData().hasSameContent(as: before), "Rejected thresholds leave all account and history data unchanged")
+        _ = try DataTransferService.exportConfiguration(repo.syncData())
+        _ = try DataTransferService.decodeBackup(DataTransferService.exportBackup(repo.syncData()))
+        let store = RelayStore(repository: repo, credentialStore: InMemoryCredentialStore(), adapters: .init(adapters: []), automaticallyRefresh: false)
+        let old = Calendar.current.date(byAdding: .day, value: -70, to: Date())!
+        let record = DailyUsageRecord(accountID: account.id, day: old, spend: MoneyValue(amount: 1, currency: .cny))
+        var remote = baseline
+        remote.historyRetention = .oneYear
+        remote.defaultLowBalanceThreshold = 70
+        try repo.mergeSyncData(RelaySyncData(accounts: before.accounts, snapshots: [], dailyUsage: [record],
+            settings: remote, settingsUpdatedAt: Date().addingTimeInterval(60)))
+        try check(try store.settingsToSave(baseline, basedOn: baseline) == nil, "Closing untouched settings skips writing stale values")
+        var draft = baseline
+        draft.showTodayInMenuBar.toggle()
+        let rebased = try store.settingsToSave(draft, basedOn: baseline)!
+        try check(store.updateSettings(rebased) == nil && rebased.historyRetention == .oneYear && rebased.defaultLowBalanceThreshold == 70,
+                  "Unrelated local edits keep newly synced fields")
+        try check(try repo.syncData().dailyUsage.contains(record) && repo.account(id: account.id)?.lowBalanceThreshold == 53,
+                  "A settings save neither prunes newly synchronized history nor resets existing thresholds")
+        draft.historyRetention = .halfYear
+        do { _ = try store.settingsToSave(draft, basedOn: baseline); throw FormPreferencesFailure.injected }
+        catch SettingsEditError.concurrentChange {}
+        print("PASSED: default and bounded thresholds, export/backup, no-op settings, independent edits and concurrent conflict")
+    }
+
+    private static func checkDeletionDuringValidation() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("data.json")
+        let repo = try FileLocalRepository(fileURL: url), credentials = InMemoryCredentialStore()
+        let account = AccountConfiguration(displayName: "A", providerKind: .pipio, siteOrigin: URL(string: "https://a.invalid")!)
+        try repo.upsertAccount(account)
+        try await credentials.save(ProviderCredential(secret: "before"), reference: account.credentialReference)
+        let deleting = AccountService(repository: repo, credentialStore: credentials, adapters: .init(adapters: []))
+        let adapter = FormPreferencesAdapter(duringValidation: { id in try await deleting.deleteAccount(id: id) })
+        let editing = AccountService(repository: repo, credentialStore: credentials, adapters: .init(adapters: [adapter]))
+        do {
+            try await editing.updateAccount(accountID: account.id, displayName: "B", lowBalanceThreshold: 1,
+                replacementCredential: ProviderCredential(secret: "after"))
+            throw FormPreferencesFailure.injected
+        } catch AccountServiceError.accountChanged {}
+        let reopened = try FileLocalRepository(fileURL: url).syncData()
+        try check(reopened.accounts.isEmpty && reopened.deletedAccountIDs[account.id] != nil,
+                  "An account deleted during provider validation stays deleted after reopening")
+        do {
+            _ = try await credentials.read(reference: account.credentialReference)
+            throw FormPreferencesFailure.injected
+        } catch CredentialStoreError.notFound {}
+        print("PASSED: deletion during validation preserves the tombstone and cannot recreate account or credential")
+    }
+
+    private static func checkDestinationChange() async throws {
+        let repo = InMemoryLocalRepository(), credentials = InMemoryCredentialStore()
+        let adapter = FormPreferencesAdapter(kind: .workbuddy2api)
+        let rates = RateService()
+        let service = AccountService(repository: repo, credentialStore: credentials,
+            adapters: .init(adapters: [adapter]), rateService: rates)
+        let gateway = try await service.addAccount(AccountDraft(displayName: "gateway", providerKind: .workbuddy2api,
+            baseURL: "https://a.invalid", credential: ProviderCredential(secret: "offline")))
+        let record = DailyUsageRecord(accountID: gateway.id, day: Date(), spend: MoneyValue(amount: 4, currency: .cny))
+        try repo.upsertDailyUsage(record)
+        let original = try repo.syncData()
+        try check(!original.snapshots.isEmpty && gateway.lowBalanceThreshold == nil, "Gateway has baseline but no currency threshold")
+        try await service.updateAccount(accountID: gateway.id, displayName: "B", lowBalanceThreshold: nil,
+                                        replacementBaseURL: "https://b.invalid")
+        let moved = try repo.syncData()
+        try check(moved.snapshots.isEmpty && moved.dailyUsage.isEmpty, "Local origin edit clears old records")
+        for result in [try SyncMerge.merge(original, moved), try SyncMerge.merge(moved, original)] {
+            let repeated = try SyncMerge.merge(result, original)
+            try check(repeated.accounts.first?.siteOrigin.host == "b.invalid" && repeated.snapshots.isEmpty && repeated.dailyUsage.isEmpty,
+                      "Stale origin cannot reintroduce snapshots or history in either merge direction")
+        }
+        var renamed = gateway; renamed.displayName = "renamed"; renamed.updatedAt = Date().addingTimeInterval(10)
+        let changed = RelaySyncData(accounts: [renamed], snapshots: [], dailyUsage: [], settings: original.settings)
+        let retained = try SyncMerge.merge(original, changed)
+        try check(retained.snapshots == original.snapshots && retained.dailyUsage == [record], "Renames preserve same-destination records")
+        await rates.seed(AccountRate(accountID: gateway.id, source: .providerNativeCurrency, nativeCurrency: .usd), for: gateway)
+        let fresh = try await rates.resolve(account: moved.accounts[0], credential: ProviderCredential(secret: "offline"),
+            adapter: adapter, persistedRate: nil, forceRefresh: false, refreshInterval: .manual)
+        try check(fresh.rate.nativeCurrency == .cny, "A cached rate must not follow the account to a different destination")
+        print("PASSED: local gateway move, bidirectional sync, repeated merge, same-site rename and rate isolation")
+    }
+
+    private static func checkCleanupRetry() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("data.json")
+        let repo = try FileLocalRepository(fileURL: url), credentials = RetryCleanupCredentials()
+        let account = AccountConfiguration(displayName: "remove", providerKind: .pipio,
+            siteOrigin: URL(string: "https://a.invalid")!, credentialReference: "local-pending-reference")
+        try repo.upsertAccount(account)
+        func store(_ repository: FileLocalRepository) -> RelayStore {
+            RelayStore(repository: repository, credentialStore: credentials, adapters: .init(adapters: []), automaticallyRefresh: false)
+        }
+        let first = store(repo)
+        await first.deleteAccount(id: account.id)
+        try check(try first.accounts.isEmpty && first.globalErrorMessage != nil && first.pendingCredentialCleanupCount == 1 &&
+                  repo.syncData().deletedAccountIDs[account.id] != nil, "Partial cleanup publishes the persisted deletion and error")
+        let backup = try DataTransferService.exportBackup(repo.syncData())
+        try check(!String(decoding: backup, as: UTF8.self).contains(account.credentialReference), "Cleanup references stay local")
+        let reopened = store(try FileLocalRepository(fileURL: url))
+        try check(reopened.pendingCredentialCleanupCount == 1, "Retry survives reopening the repository")
+        await reopened.retryCredentialCleanup()
+        await reopened.retryCredentialCleanup()
+        let removed = await credentials.removed
+        try check(try removed == [account.credentialReference] && FileLocalRepository(fileURL: url).pendingCredentialCleanup().isEmpty,
+                  "Successful retry acknowledges the local cleanup exactly once")
+        print("PASSED: committed deletion, failed cleanup, restart and idempotent local retry")
     }
 }

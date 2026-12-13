@@ -10,11 +10,16 @@ public struct AdaptiveLineChart: View {
     public var onSelect: (DailySpendPoint?) -> Void
     public var isSelectable: Bool
     public var isCompact: Bool
+    private let timeline: AdaptiveChartTimeline
     @State private var selectedPointID: String?
+    @FocusState private var hasKeyboardFocus: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
 
     public init(dataPoints: [DailySpendPoint], unit: String = "$", isSelectable: Bool = true, isCompact: Bool = false,
+                weekEnding: Date? = nil, calendar: Calendar = .current,
                 onSelect: @escaping (DailySpendPoint?) -> Void = { _ in }) {
         self.dataPoints = dataPoints
+        self.timeline = AdaptiveChartTimeline(points: dataPoints, weekEnding: weekEnding, calendar: calendar)
         self.unit = unit
         self.isSelectable = isSelectable
         self.isCompact = isCompact
@@ -69,21 +74,26 @@ public struct AdaptiveLineChart: View {
 
     private var chart: some View {
         Chart {
-            ForEach(dataPoints) { point in
-                // A single sample is a point, not a fabricated trend or area.
-                if dataPoints.count > 1 {
+            ForEach(Array(dataPoints.enumerated()), id: \.element.id) { item in
+                let point = item.element
+                let slot = timeline.slots[item.offset]
+                let segment = timeline.segment(at: item.offset)
+                let isolated = timeline.isIsolated(at: item.offset)
+                if !isolated {
                     LineMark(
-                        x: .value("日期", point.dateString),
-                        y: .value("消耗金额", point.amount)
+                        x: .value("日期", slot),
+                        y: .value("消耗金额", point.amount),
+                        series: .value("连续日期", segment)
                     )
                     .interpolationMethod(.monotone)
                     .foregroundStyle(Color.accentColor)
-                    .lineStyle(StrokeStyle(lineWidth: isCompact ? 1.8 : 2.2, lineCap: .round, lineJoin: .round))
+                    .lineStyle(StrokeStyle(lineWidth: isCompact && contrast != .increased ? 1.8 : 2.2, lineCap: .round, lineJoin: .round))
                     .accessibilityHidden(true)
 
                     AreaMark(
-                        x: .value("日期", point.dateString),
-                        y: .value("消耗金额", point.amount)
+                        x: .value("日期", slot),
+                        yStart: .value("基线", 0), yEnd: .value("消耗金额", point.amount),
+                        series: .value("连续日期", segment)
                     )
                     .interpolationMethod(.monotone)
                     .foregroundStyle(LinearGradient(
@@ -95,29 +105,33 @@ public struct AdaptiveLineChart: View {
                 }
 
                 PointMark(
-                    x: .value("日期", point.dateString),
+                    x: .value("日期", slot),
                     y: .value("消耗金额", point.amount)
                 )
                 .foregroundStyle(Color.accentColor)
-                .symbolSize(point.id == selectedPointID ? 40 : isCompact ? point.id == dataPoints.last?.id ? 20 : 0 : 14)
+                .symbolSize(markerSize(for: point, isolated: isolated))
                 .accessibilityLabel(point.dateString)
                 .accessibilityValue(amountText(point))
             }
         }
+        .chartLegend(.hidden)
+        .chartXScale(domain: 0...timeline.lastSlot, range: .plotDimension(startPadding: 14, endPadding: 14))
         .chartXAxis {
-            AxisMarks(values: axisDates) { _ in
-                AxisValueLabel()
-                    .font(.system(size: isCompact ? 9 : 10))
-                    .foregroundStyle(Color.secondary)
+            AxisMarks(values: axisSlots) { value in
+                if let slot = value.as(Int.self), let index = timeline.slots.firstIndex(of: slot) {
+                    AxisValueLabel {
+                        Text(dataPoints[index].dateString).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                    .foregroundStyle(Color.secondary.opacity(0.2))
+                    .foregroundStyle(Color.secondary.opacity(contrast == .increased ? 0.55 : 0.2))
                 AxisValueLabel()
                     .font(.system(size: 9))
-                    .foregroundStyle(Color.secondary.opacity(0.8))
+                    .foregroundStyle(Color.secondary)
             }
         }
         .chartYScale(range: .plotDimension(startPadding: 0, endPadding: 18))
@@ -125,7 +139,7 @@ public struct AdaptiveLineChart: View {
             GeometryReader { geometry in
                 if let anchor = proxy.plotFrame {
                     let plot = geometry[anchor]
-                    let positions = dataPoints.map { proxy.position(forX: $0.dateString) }
+                    let positions = timeline.slots.map { proxy.position(forX: $0) }
                     let widths = dataPoints.map { labelWidth($0, availableWidth: plot.width) }
                     let labels = isCompact ? Set([selectedIndex ?? dataPoints.count - 1]) : AdaptiveChartSelection.annotationIndices(
                         amounts: dataPoints.map(\.amount),
@@ -140,10 +154,18 @@ public struct AdaptiveLineChart: View {
                             .fill(.clear)
                             .contentShape(Rectangle())
                             .frame(width: plot.width, height: plot.height)
-                            .offset(x: plot.minX, y: plot.minY)
                             .gesture(isSelectable ? DragGesture(minimumDistance: 0)
                                 .onChanged { value in select(at: value.location.x, positions: positions) } : nil)
+                            .offset(x: plot.minX, y: plot.minY)
                             .accessibilityHidden(true)
+
+                        if let index = selectedIndex ?? (hasKeyboardFocus ? dataPoints.indices.last : nil),
+                           let x = positions[index] {
+                            Rectangle().fill(Color.accentColor.opacity(contrast == .increased ? 0.7 : 0.32))
+                                .frame(width: 1, height: max(0, plot.height - 18))
+                                .position(x: plot.minX + x, y: plot.midY + 9)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        }
 
                         ForEach(dataPoints.indices.filter { labels.contains($0) }, id: \.self) { index in
                             if let x = positions[index],
@@ -179,6 +201,7 @@ public struct AdaptiveLineChart: View {
             }
         }
         .focusable(isSelectable)
+        .focused($hasKeyboardFocus)
         .focusEffectDisabled()
         .onMoveCommand { direction in
             switch direction {
@@ -189,11 +212,17 @@ public struct AdaptiveLineChart: View {
         }
     }
 
-    private var axisDates: [String] {
+    private func markerSize(for point: DailySpendPoint, isolated: Bool) -> CGFloat {
+        if point.id == selectedPointID { return 40 }
+        if point.id == dataPoints.last?.id && isCompact { return 20 }
+        return isolated || !isCompact ? 14 : 0
+    }
+
+    private var axisSlots: [Int] {
         let strideSize = max(1, Int(ceil(Double(dataPoints.count) / 5)))
         var indices = Array(stride(from: 0, to: dataPoints.count, by: strideSize))
         if let last = dataPoints.indices.last, indices.last != last { indices.append(last) }
-        return indices.map { dataPoints[$0].dateString }
+        return indices.map { timeline.slots[$0] }
     }
 
     private var accessibilitySummary: String {
@@ -223,16 +252,53 @@ public struct AdaptiveLineChart: View {
 
     private func select(at x: CGFloat, positions: [CGFloat?]) {
         guard let index = AdaptiveChartSelection.nearestIndex(to: x, positions: positions) else { return }
-        selectedPointID = dataPoints[index].id
-        onSelect(dataPoints[index])
+        hasKeyboardFocus = true
+        select(index)
     }
 
     private func moveSelection(by offset: Int) {
         guard isSelectable, !dataPoints.isEmpty else { return }
         let index = selectedIndex.map { min(max(0, $0 + offset), dataPoints.count - 1) }
             ?? (offset > 0 ? 0 : dataPoints.count - 1)
+        select(index)
+    }
+
+    private func select(_ index: Int) {
+        guard dataPoints[index].id != selectedPointID else { return }
         selectedPointID = dataPoints[index].id
         onSelect(dataPoints[index])
+    }
+}
+
+/// The detail chart has seven calendar slots but only known samples are selectable.
+/// No date parsing or 24-hour arithmetic: a local day can be 23 or 25 hours long.
+struct AdaptiveChartTimeline {
+    let slots: [Int]
+    let lastSlot: Int
+
+    init(points: [DailySpendPoint], weekEnding: Date?, calendar: Calendar) {
+        if let weekEnding, let start = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: weekEnding)) {
+            let days = points.compactMap { point in
+                point.day.flatMap { calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: $0)).day }
+            }
+            if days.count == points.count, days.allSatisfy({ (0...6).contains($0) }),
+               zip(days, days.dropFirst()).allSatisfy({ $0 < $1 }) {
+                slots = days
+                lastSlot = 6
+                return
+            }
+        }
+        // Generic charts without a date domain preserve the supplied sample order.
+        slots = Array(points.indices)
+        lastSlot = max(1, points.count - 1)
+    }
+
+    // Only missing days advance the segment, so neither line nor fill bridges a gap.
+    func segment(at index: Int) -> Int { slots[index] - index }
+
+    func isIsolated(at index: Int) -> Bool {
+        (index == 0 || segment(at: index - 1) != segment(at: index)) &&
+        (index == slots.count - 1 || segment(at: index + 1) != segment(at: index))
     }
 }
 

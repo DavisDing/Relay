@@ -279,7 +279,7 @@ public enum FileSyncService {
                         let encoder = JSONEncoder()
                         encoder.outputFormatting = [.sortedKeys]
                         encoder.dateEncodingStrategy = .iso8601
-                        let data = try encoder.encode(repository.syncData())
+                        let data = try encoder.encode(RelaySyncDataSafety.sanitized(repository.syncData(), forSyncFile: true))
                         performanceDiagnostics.encodeMilliseconds = RepositoryPerformanceClock.elapsedMilliseconds(since: encodeStart)
                         performanceDiagnostics.payloadBytes = data.count
                         try measureWrite { try (write ?? { try writeAtomically($0, to: $1) })(data, coordinatedURL) }
@@ -323,7 +323,10 @@ public enum FileSyncService {
             performanceDiagnostics.totalMilliseconds = RepositoryPerformanceClock.elapsedMilliseconds(since: started)
             performanceDiagnostics.succeeded = lastSyncStatus == .merged
         }
-        let resolution = try SyncConflictService().resolve(report: report, decision: decision)
+        let service = SyncConflictService()
+        let resolution = try service.resolve(report: report, decision: decision)
+        let local = try repository.syncData()
+        let selected = try service.selectedData(resolution, report: report, current: local)
         guard let primary = report.remoteCandidates.first(where: { candidate in
             if case .remote = candidate.source { return true }
             return false
@@ -335,14 +338,25 @@ public enum FileSyncService {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(resolution.data)
+        let data = try encoder.encode(RelaySyncDataSafety.sanitized(selected, forSyncFile: true))
         performanceDiagnostics.encodeMilliseconds = RepositoryPerformanceClock.elapsedMilliseconds(since: encodeStart)
         performanceDiagnostics.payloadBytes = data.count
         try withSecurityScopedAccess(primary.deletingLastPathComponent()) {
             var operationError: Error?
             let operation: (URL) -> Void = { coordinatedURL in
                 do {
-                    try measureCommit { try repository.mergeSyncData(resolution.data) }
+                    for candidate in report.remoteCandidates {
+                        let url = candidate.source == .remote ? coordinatedURL : candidate.fileURL
+                        guard let fresh = try readPayloadIfPresent(at: url),
+                              RelaySyncDataSafety.sanitized(fresh).hasSameContent(as: candidate.data) else {
+                            throw FileSyncError.dataChanged
+                        }
+                    }
+                    try measureCommit {
+                        guard try repository.applyPreparedSyncData(selected, expected: local) else {
+                            throw FileSyncError.dataChanged
+                        }
+                    }
                     try measureWrite { try (write ?? { try writeAtomically($0, to: $1) })(data, coordinatedURL) }
                 } catch {
                     operationError = error

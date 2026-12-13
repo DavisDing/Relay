@@ -85,10 +85,16 @@ actor SyncFileWorker {
                 }
                 let localCandidate = SyncCandidate(source: .local, fileURL: URL(fileURLWithPath: "relay-local-repository"),
                                                    data: local, modifiedAt: Date())
-                let conflict = candidates.count > 1 ? SyncConflictService().inspect(local: localCandidate, remoteCandidates: candidates).report : nil
-                var merged = local
-                for candidate in candidates { merged = try SyncMerge.merge(merged, candidate.data) }
-                return (merged, candidates, hashes, conflict)
+                if candidates.count > 1 {
+                    guard let report = SyncConflictService().inspect(local: localCandidate, remoteCandidates: candidates).report else {
+                        throw FileSyncError.unreadableConflict
+                    }
+                    // The report already attempted the merge. Keep both original
+                    // choices available even when a merged proposal is unavailable.
+                    return (report.mergedData ?? local, candidates, hashes, Optional(report))
+                }
+                let merged = try candidates.first.map { try SyncMerge.merge(local, $0.data) } ?? local
+                return (merged, candidates, hashes, nil)
             }
             metrics.readMergeMilliseconds = max(0, RepositoryPerformanceClock.elapsedMilliseconds(since: start) - metrics.coordinationMilliseconds)
             return Prepared(data: value.0, candidates: value.1, signatures: value.2, conflict: value.3, diagnostics: metrics)
@@ -99,14 +105,11 @@ actor SyncFileWorker {
                  prepared: Prepared) throws -> RelaySyncData {
         guard prepared.candidates.count == report.remoteCandidates.count,
               prepared.candidates.allSatisfy({ candidate in
-                  report.remoteCandidates.contains { $0.fileURL == candidate.fileURL && $0.data.hasSameContent(as: candidate.data) }
+                  report.remoteCandidates.contains { $0.id == candidate.id && $0.data.hasSameContent(as: candidate.data) }
               }) else { throw FileSyncError.dataChanged }
-        let refreshed = SyncConflictReport(status: report.status,
-            local: SyncCandidate(source: .local, fileURL: report.local.fileURL, data: current, modifiedAt: Date()),
-            remoteCandidates: prepared.candidates, conflicts: report.conflicts,
-            mergedData: report.mergedData == nil ? nil : prepared.data, requiresUserAction: report.requiresUserAction)
-        let resolution = try SyncConflictService().resolve(report: refreshed, decision: decision)
-        return try SyncMerge.merge(current, resolution.data)
+        let service = SyncConflictService()
+        let resolution = try service.resolve(report: report, decision: decision)
+        return try service.selectedData(resolution, report: report, current: current)
     }
 
     func write(local: RelaySyncData, prepared: Prepared, directory: URL,
@@ -116,7 +119,7 @@ actor SyncFileWorker {
         var metrics = prepared.diagnostics
         let start = RepositoryPerformanceClock.now()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]; encoder.dateEncodingStrategy = .iso8601
-        let bytes = try encoder.encode(RelaySyncDataSafety.sanitized(local))
+        let bytes = try encoder.encode(RelaySyncDataSafety.sanitized(local, forSyncFile: true))
         metrics.encodeMilliseconds += RepositoryPerformanceClock.elapsedMilliseconds(since: start)
         metrics.payloadBytes = bytes.count
         let changed = try FileSyncService.withSecurityScopedAccess(directory) {

@@ -21,16 +21,14 @@ struct SettingsDataPage: View {
                         .accessibilityHint("单位为分钟")
                     Text("分钟").foregroundStyle(.secondary)
                 }
-                SettingsHint("刷新失败时保留上一份可用快照，不用 0 覆盖未知数据。")
                 Picker("额度/汇率刷新", selection: $rateRefreshInterval) {
                     ForEach(RateRefreshInterval.allCases, id: \.self) { interval in
                         Text(interval.displayName).tag(interval)
                     }
                 }
-                SettingsHint("失败保留上次值并标记过期；仅手动时，使用首页刷新按钮更新。")
+                SettingsHint("刷新失败不改变原有效期。选择「仅手动」后，在首页刷新。")
             }
 
-            Divider().opacity(0.4)
             SettingsSection("历史数据") {
                 Picker("保留策略", selection: $historyRetention) {
                     Text("一月").tag(HistoryRetention.oneMonth)
@@ -40,12 +38,11 @@ struct SettingsDataPage: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                SettingsHint("仅保存每日聚合数据，不长期保存原始请求日志。")
+                SettingsHint("仅保留每日汇总。缩短保留期会清除更早的记录。")
             }
 
-            Divider().opacity(0.4)
             SettingsSection("月预算通知") {
-                SettingsToggleRow(title: "月预算提醒", detail: "达到 80% / 100% 时通知。", isOn: $budgetNotificationsEnabled)
+                SettingsToggleRow(title: "消费达到预算的 80% 和 100% 时提醒", isOn: $budgetNotificationsEnabled)
                 SettingsHint("按账户原币计算；未知、币种不同或过期的月消费不会触发通知。")
             }
         }

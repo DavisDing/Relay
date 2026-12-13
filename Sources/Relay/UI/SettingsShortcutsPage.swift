@@ -25,13 +25,11 @@ struct SettingsShortcutsPage: View {
                 }
             }
 
-            Divider().opacity(0.4)
             SettingsSection("通知权限") {
                 NotificationStatusPanel()
                 SettingsHint("低余额和月预算开关分别在「常规」「数据」中设置；系统授权不等于已开启这些提醒。")
             }
 
-            Divider().opacity(0.4)
             SettingsSection("登录项") {
                 SettingsToggleRow(title: "登录时自动启动", detail: "使用 macOS 系统登录项。", isOn: Binding(
                     get: { launchAtLoginEnabled }, set: { setLaunchAtLogin($0) }
@@ -41,7 +39,6 @@ struct SettingsShortcutsPage: View {
                 }
             }
 
-            Divider().opacity(0.4)
             SettingsSection("iCloud 目录权限") {
                 SettingsHint(iCloudDirectoryURL?.path ?? "尚未授权同步目录。")
                     .textSelection(.enabled)
@@ -54,7 +51,6 @@ struct SettingsShortcutsPage: View {
                 }
             }
 
-            Divider().opacity(0.4)
             SettingsBackupDirectoryPanel()
         }
         .sheet(isPresented: $showGlobalShortcutSettings) {

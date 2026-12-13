@@ -74,7 +74,7 @@ public struct GlobalShortcutSettingsView: View {
             SettingsActionRow {
                 Button("取消", action: onCancel).keyboardShortcut(.cancelAction)
                 Button("应用并注册", action: apply)
-                    .buttonStyle(RelayPrimaryCapsuleButtonStyle())
+                    .buttonStyle(RelayCapsuleButtonStyle(.primary))
                     .keyboardShortcut(.defaultAction)
             }
         }

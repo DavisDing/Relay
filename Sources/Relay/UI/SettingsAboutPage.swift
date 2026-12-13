@@ -31,16 +31,11 @@ struct SettingsAboutPage: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
-                Text("集中查看账户余额、今日消费、模型 Token 与缓存命中情况。")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
 
-            Divider().opacity(0.4)
 
             SettingsSection("应用信息") {
                 aboutInfoRow(title: "版本", value: appVersionText, systemImage: "tag")
@@ -73,7 +68,6 @@ struct SettingsAboutPage: View {
                 }
             }
 
-            Divider().opacity(0.4)
             DiagnosticExportPanel(store: store)
             Text("© 2026 Relay · 开源项目")
                 .font(.system(size: 10))
@@ -118,7 +112,7 @@ struct SettingsAboutPage: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RelayCardButtonStyle())
         .disabled(updateState.status == .checking || isDownloadingUpdate)
         .help(latestVersionHelp)
         .accessibilityLabel("最新版本")

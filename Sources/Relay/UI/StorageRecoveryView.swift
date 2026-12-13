@@ -48,7 +48,7 @@ struct StorageRecoveryView: View {
                         do { try await store.restoreDamagedStorage(preview); onClose() }
                         catch { message = error.localizedDescription; self.preview = nil }
                     }
-                }.buttonStyle(RelayPrimaryCapsuleButtonStyle(isLoading: busy))
+                }.buttonStyle(RelayCapsuleButtonStyle(.primary, isLoading: busy))
             }
             if busy { ProgressView() }
             if let message { Text(message).font(.caption).foregroundStyle(.red).textSelection(.enabled) }

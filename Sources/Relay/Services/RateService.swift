@@ -15,12 +15,15 @@ public struct RateResolution: Sendable, Equatable {
 /// Account-scoped rate cache. There is intentionally no provider- or host-level
 /// cache because two accounts can have different pricing/rate configurations.
 public actor RateService {
+    private var destinations: [UUID: AccountConfiguration.Destination] = [:]
     private var cachedRates: [UUID: AccountRate] = [:]
     private var pendingRetries: Set<UUID> = []
 
     public init() {}
 
-    public func seed(_ rate: AccountRate) {
+    public func seed(_ rate: AccountRate, for account: AccountConfiguration) {
+        guard rate.accountID == account.id else { return }
+        destinations[account.id] = account.destination
         cachedRates[rate.accountID] = rate
         pendingRetries.remove(rate.accountID)
     }
@@ -39,6 +42,11 @@ public actor RateService {
         calendar: Calendar = .current,
         now: Date = Date()
     ) async throws -> RateResolution {
+        let destination = account.destination
+        if destinations[account.id] != destination {
+            remove(accountID: account.id)
+            destinations[account.id] = destination
+        }
         let previous = cachedRates[account.id] ?? persistedRate
         // The preference controls when to attempt another fetch. Only a
         // successful fetch may replace the last value's validity deadline.
@@ -61,13 +69,14 @@ public actor RateService {
         do {
             let fetched = try await adapter.fetchAccountRate(for: account, credential: credential)
             try Task.checkCancellation()
+            guard destinations[account.id] == destination else { throw CancellationError() }
             let fresh = applying(refreshInterval, to: fetched, calendar: calendar)
             guard fresh.accountID == account.id else { throw ProviderError.missingRate }
             cachedRates[account.id] = fresh
             pendingRetries.remove(account.id)
             return RateResolution(rate: fresh, isStale: false)
         } catch {
-            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if Task.isCancelled || error is CancellationError || destinations[account.id] != destination { throw CancellationError() }
             if let providerError = error as? ProviderError, case .rateLimited = providerError { throw providerError }
             if let candidate, !needsPipioDisplayRate {
                 cachedRates[account.id] = candidate
@@ -85,6 +94,7 @@ public actor RateService {
     }
 
     public func remove(accountID: UUID) {
+        destinations.removeValue(forKey: accountID)
         cachedRates.removeValue(forKey: accountID)
         pendingRetries.remove(accountID)
     }

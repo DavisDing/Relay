@@ -6,6 +6,7 @@ struct SettingsAccountsPage: View {
     @Binding var accountPendingDeletion: AccountModel?
     @State private var selected = Set<UUID>()
     @State private var groupName = ""
+    @State private var isCleaningUp = false
     @State private var batchMessage: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let onEditAccount: ((AccountModel) -> Void)?
@@ -19,7 +20,7 @@ struct SettingsAccountsPage: View {
         let accounts = managedAccounts
         return SettingsPageScroll {
             SettingsSection("账号顺序与管理") {
-                SettingsHint("使用 ↑ ↓ 调整并立即保存顺序；首页仍置顶优先、按服务商分组。网关子账户跟随父账户。")
+                SettingsHint("排序立即保存。首页置顶优先，网关子账户跟随网关。")
 
                 if !accounts.isEmpty {
                     HStack {
@@ -32,7 +33,7 @@ struct SettingsAccountsPage: View {
                         HStack {
                             TextField("目标分组，留空取消", text: $groupName).relayFormField()
                             Button("移动分组") { applyBatch(group: groupName, changeGroup: true) }
-                                .buttonStyle(RelaySecondaryCapsuleButtonStyle())
+                                .buttonStyle(RelayCapsuleButtonStyle(.secondary))
                         }
                     }
                     if let batchMessage { Text(batchMessage).font(.caption).foregroundStyle(.secondary) }
@@ -44,6 +45,16 @@ struct SettingsAccountsPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                if store.pendingCredentialCleanupCount > 0 {
+                    Button("重试清理本机凭据（\(store.pendingCredentialCleanupCount)）") {
+                        isCleaningUp = true
+                        Task {
+                            await store.retryCredentialCleanup()
+                            isCleaningUp = false
+                        }
+                    }
+                    .disabled(isCleaningUp)
+                }
                 if accounts.isEmpty {
                     Text("暂无已添加账号")
                         .font(.system(size: 11))
@@ -71,7 +82,7 @@ struct SettingsAccountsPage: View {
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.9), value: selected.isEmpty)
+        .animation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation, value: selected.isEmpty)
         .onChange(of: store.accounts.map(\.id)) { _, _ in
             selected.formIntersection(Set(managedAccounts.compactMap { UUID(uuidString: $0.id) }))
         }
@@ -99,21 +110,12 @@ struct SettingsAccountsPage: View {
                 })).labelsHidden().toggleStyle(.checkbox)
             }
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(account.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(1)
-                    Text(account.kind.displayName)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.secondary.opacity(0.12), in: Capsule())
-                }
-                Text([account.isHidden ? "已隐藏" : nil, account.isEnabled ? nil : "已停用", account.baseURL].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                Text(account.name).font(.callout.weight(.medium)).lineLimit(1).help(account.name)
+                let status = [account.isHidden ? "已隐藏" : nil, account.isEnabled ? nil : "已停用",
+                              account.kind.displayName, SiteAccountGroup.displayAddress(for: account)]
+                    .compactMap { $0 }.joined(separator: " · ")
+                Text(status).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).help(status)
             }
             Spacer(minLength: 6)
             HStack(spacing: 2) {
@@ -152,9 +154,7 @@ struct SettingsAccountsPage: View {
             .accessibilityHint(UUID(uuidString: account.id).map { store.health(for: $0).detail } ?? "")
             .accessibilityValue(account.isEnabled ? (account.isHidden ? "已启用，已隐藏" : "已启用") : (account.isHidden ? "已停用，已隐藏" : "已停用"))
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .relayInsetSurface(cornerRadius: 9)
+        .padding(.vertical, 5)
     }
 
     private func orderButton(_ account: AccountModel, index: Int, count: Int, offset: Int, icon: String, title: String) -> some View {

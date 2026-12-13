@@ -29,7 +29,6 @@ struct DataTransferPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Divider().opacity(0.4)
             SettingsSection("本机备份") {
                 if let summary = backupSummary {
                     Text("\(summary.count) 份有效备份 · \(ByteCountFormatter.string(fromByteCount: summary.totalBytes, countStyle: .file))")
@@ -81,7 +80,6 @@ struct DataTransferPanel: View {
                 .font(.system(size: 11, weight: .medium))
             }
 
-            Divider().opacity(0.4)
             SettingsSection("配置迁移") {
                 SettingsHint("仅迁移账户配置和设置，不含凭据或消费历史；导入前可预览差异。")
                 SettingsActionRow {
@@ -90,7 +88,6 @@ struct DataTransferPanel: View {
                 }
             }
 
-            Divider().opacity(0.4)
             SettingsSection("消费记录") {
                 DisclosureGroup("导出 CSV") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -162,9 +159,9 @@ struct DataTransferPanel: View {
             if isError, let message { Text(message).font(.footnote).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("取消") { importPreview = nil }.disabled(isBusy).buttonStyle(RelaySecondaryCapsuleButtonStyle())
+                Button("取消") { importPreview = nil }.disabled(isBusy).buttonStyle(RelayCapsuleButtonStyle(.secondary))
                 Button("确认导入") { confirmImport(preview) }
-                    .disabled(isBusy).buttonStyle(RelayPrimaryCapsuleButtonStyle(isLoading: isBusy))
+                    .disabled(isBusy).buttonStyle(RelayCapsuleButtonStyle(.primary, isLoading: isBusy))
             }
         }.padding(20).frame(width: 420).relayInitialFocus()
     }
@@ -193,8 +190,8 @@ struct DataTransferPanel: View {
             if isError, let message { Text(message).font(.footnote).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("取消") { backupPreview = nil }.disabled(isBusy).buttonStyle(RelaySecondaryCapsuleButtonStyle())
-                Button("确认恢复") { restore(preview) }.disabled(isBusy).buttonStyle(RelayPrimaryCapsuleButtonStyle(isLoading: isBusy))
+                Button("取消") { backupPreview = nil }.disabled(isBusy).buttonStyle(RelayCapsuleButtonStyle(.secondary))
+                Button("确认恢复") { restore(preview) }.disabled(isBusy).buttonStyle(RelayCapsuleButtonStyle(.primary, isLoading: isBusy))
             }
         }.padding(20).frame(width: 420).relayInitialFocus()
     }

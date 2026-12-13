@@ -101,6 +101,10 @@ public struct AccountDetailView: View {
     }
 
     public var body: some View {
+        let points = displayedHistoryPoints
+        let models = selectedDailyModels
+        let items = account.kind == .workbuddy2api ? cumulativeModelUsages
+            : models.map { ModelUsageItem.items(from: $0, currency: account.currency) }
         VStack(spacing: 0) {
             RelayPageHeader(title: "账户详情", onBack: onClose,
                 accessorySystemImage: accountWebsiteURL == nil ? nil : "safari",
@@ -109,19 +113,13 @@ public struct AccountDetailView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 10) {
                     accountIdentity
-                    if account.kind == .workbuddy2api {
-                        creditDetails
-                        trendSection
-                    } else {
-                        metrics
-                        trendSection
-                    }
-
-                    usageMetrics
+                    if account.kind == .workbuddy2api { creditDetails } else { metrics }
+                    trendSection(points)
+                    usageMetrics(models: models)
                     if account.kind == .deepseek, deepSeekUsageReport?.coverage == .unsupported {
                         DeepSeekUsageSection(report: deepSeekUsageReport)
                     }
-                    ModelAnalysisPanel(items: selectedModelItems, dateLabel: selectedModelDateLabel,
+                    ModelAnalysisPanel(items: items, dateLabel: selectedModelDateLabel,
                         scope: account.kind == .workbuddy2api ? .processCredits : .dailySpend,
                         processSince: modelStatsSince,
                         unavailableMessage: account.kind == .workbuddy2api
@@ -150,8 +148,8 @@ public struct AccountDetailView: View {
         }
         .frame(width: RelayVisualStyle.detailPanelWidth, height: RelayVisualStyle.detailPanelHeight)
         .relayPanelSurface(cornerRadius: RelayVisualStyle.panelCornerRadius)
-        .onChange(of: displayedHistoryPoints.map(\.id)) { _, _ in
-            if let selectedTrendDay, !displayedHistoryPoints.contains(where: { $0.day == selectedTrendDay }) {
+        .onChange(of: points.map(\.id)) { _, _ in
+            if let selectedTrendDay, !points.contains(where: { $0.day == selectedTrendDay }) {
                 self.selectedTrendDay = nil
             }
         }
@@ -214,19 +212,20 @@ public struct AccountDetailView: View {
         HStack(spacing: 9) {
             RelayProviderIcon(kind: account.kind, size: 28)
             VStack(alignment: .leading, spacing: 4) {
-                Text(account.name).font(.system(size: 15, weight: .semibold)).tracking(-0.3).lineLimit(1)
+                Text(account.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     .help(account.name)
-                Text(account.kind.displayName + " · " + SiteAccountGroup.displayAddress(for: account))
-                    .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+                let identity = account.kind.displayName + " · " + SiteAccountGroup.displayAddress(for: account)
+                Text(identity).font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).help(identity)
             }
             .layoutPriority(1)
             Spacer(minLength: 2)
             Label(compactFooterText, systemImage: statusSymbol)
-                .font(.system(size: 9, weight: .medium))
+                .font(.caption2.weight(.medium))
                 .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: 90)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(statusColor).padding(.horizontal, 8).padding(.vertical, 4)
+                .foregroundStyle(contrast == .increased ? Color.primary : statusColor).padding(.horizontal, 8).padding(.vertical, 4)
                 .background(statusColor.opacity(0.07), in: Capsule())
                 .help(footerDetailText).accessibilityLabel(footerDetailText)
         }
@@ -238,7 +237,7 @@ public struct AccountDetailView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("可用积分").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     Text(account.availablePoints.map { RelayNumberFormatter.decimal($0) } ?? "—")
-                        .font(.system(size: 32, weight: .semibold)).tracking(-0.8).monospacedDigit()
+                        .font(RelayVisualStyle.amountFont)
                         .lineLimit(1).minimumScaleFactor(0.6)
                 }
                 Spacer(minLength: 8)
@@ -250,7 +249,7 @@ public struct AccountDetailView: View {
                 .font(.system(size: 9)).foregroundStyle(.secondary)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(cockpitSurface, in: RoundedRectangle(cornerRadius: 14))
+        .relaySummarySurface()
     }
 
     private var subAccountManagement: some View {
@@ -266,7 +265,7 @@ public struct AccountDetailView: View {
                         .disabled(isActing || account.manualDisabled)
                     Button("解除手动停用") { confirmingAction = .enable }
                         .disabled(isActing || !account.manualDisabled)
-                }.buttonStyle(RelaySecondaryCapsuleButtonStyle())
+                }.buttonStyle(RelayCapsuleButtonStyle(.secondary))
                 Text("管理功能需在网关启用 admin.enabled；操作后会刷新快照。")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }.padding(.top, 8)
@@ -285,7 +284,7 @@ public struct AccountDetailView: View {
                             Text(account.currency.symbol).font(.system(size: 20, weight: .medium)).foregroundStyle(.secondary)
                         }
                         Text(account.todaySpend.map(RelayNumberFormatter.decimal) ?? "—")
-                            .font(.system(size: 32, weight: .semibold)).tracking(-0.8)
+                            .font(RelayVisualStyle.amountFont)
                     }
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                     if let change = dayOverDayChange {
@@ -304,14 +303,12 @@ public struct AccountDetailView: View {
                         .help("较昨日消费变化")
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("较昨日消费\(change.delta > 0 ? "增加" : change.delta < 0 ? "减少" : "持平") \(RelayNumberFormatter.percent(abs(change.delta / change.previous)))")
-                    } else {
-                        Text("供应商当日口径").font(.system(size: 9)).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 budgetGauge
             }
-            .frame(height: 74)
+            .frame(minHeight: 74)
             Divider().opacity(0.45)
             HStack(spacing: 8) {
                 cockpitMetric("可用余额", value: account.balance)
@@ -320,19 +317,14 @@ public struct AccountDetailView: View {
             }
         }
         .padding(12)
-        .background(cockpitSurface, in: RoundedRectangle(cornerRadius: 14))
+        .relaySummarySurface()
     }
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
-
-    private var cockpitSurface: Color {
-        Color.accentColor.opacity(contrast == .increased ? 0.12 : colorScheme == .dark ? 0.09 : 0.055)
-    }
 
     private func cockpitMetric(_ title: String, value: Decimal?) -> some View {
         VStack(spacing: 4) {
-            Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
+            Text(title).font(.caption2).foregroundStyle(.secondary)
             Text(value.map { RelayNumberFormatter.money($0, currency: account.currency) } ?? "—")
                 .font(.system(size: 15, weight: .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.7)
@@ -347,7 +339,7 @@ public struct AccountDetailView: View {
         let gaugeColor: Color = (ratio ?? 0) >= 1 ? .orange : .accentColor
         return VStack(spacing: 7) {
             ZStack {
-                Circle().stroke(Color.primary.opacity(0.08), lineWidth: 4)
+                Circle().stroke(Color.primary.opacity(contrast == .increased ? 0.32 : 0.08), lineWidth: 4)
                 if let ratio {
                     Circle().trim(from: 0, to: CGFloat(min(1, max(0, NSDecimalNumber(decimal: ratio).doubleValue))))
                         .stroke(gaugeColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
@@ -357,7 +349,7 @@ public struct AccountDetailView: View {
                     Text(ratio.map { ($0 * 100).formatted(.number.precision(.fractionLength(0...1))) + "%" } ?? "—")
                         .font(.system(size: 12, weight: .semibold)).monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.7)
-                    Text(ratio == nil ? monthlyBudget == nil ? "未设预算" : "数据不足" : "预算已用")
+                    Text(ratio == nil ? monthlyBudget == nil ? "未设预算" : "数据不足" : (ratio ?? 0) > 1 ? "已超预算" : "预算已用")
                         .font(.system(size: 8)).foregroundStyle(.secondary)
                 }.padding(5)
             }
@@ -409,11 +401,11 @@ public struct AccountDetailView: View {
         return (yesterday.amount, today - yesterday.amount)
     }
 
-    private var trendSection: some View {
+    private func trendSection(_ points: [DailySpendPoint]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("消费趋势")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(RelayVisualStyle.sectionFont).accessibilityAddTraits(.isHeader)
                     .help(trendExplanation).accessibilityHint(trendExplanation)
                 Spacer()
                 Text("近 7 日 · " + (account.kind == .workbuddy2api ? "积分" : account.currency.rawValue))
@@ -422,7 +414,7 @@ public struct AccountDetailView: View {
             }
 
             historyCoverageControls
-            if displayedHistoryPoints.isEmpty {
+            if points.isEmpty {
                 VStack(spacing: 7) {
                     Image(systemName: "chart.line.uptrend.xyaxis").font(.system(size: 18)).foregroundStyle(.tertiary)
                     Text("暂未积累趋势数据").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -431,9 +423,9 @@ public struct AccountDetailView: View {
                 }
                 .frame(maxWidth: .infinity).frame(height: 94)
             } else {
-                AdaptiveLineChart(dataPoints: displayedHistoryPoints,
+                AdaptiveLineChart(dataPoints: points,
                     unit: account.kind == .workbuddy2api ? "积分" : account.currency.symbol,
-                    isCompact: true) { point in
+                    isCompact: true, weekEnding: presentationDate, calendar: historyCalendar) { point in
                         selectedTrendDay = point?.day
                     }
                     .frame(height: 94)
@@ -482,24 +474,18 @@ public struct AccountDetailView: View {
         return formatter.string(from: selectedModelDate)
     }
 
-    private var selectedModelItems: [ModelUsageItem]? {
-        if account.kind == .workbuddy2api { return cumulativeModelUsages }
+    private var selectedDailyModels: [ModelUsageSummary]? {
         guard let id = historyAccountID else { return nil }
-        let models = DailyModelUsageService.models(accountID: id, provider: account.kind,
+        return DailyModelUsageService.models(accountID: id, provider: account.kind,
             day: selectedModelDate, records: historyRecords ?? [], snapshot: budgetSnapshot,
             calendar: historyCalendar)
-        return models.map { ModelUsageItem.items(from: $0, currency: account.currency) }
     }
 
-    private var usageMetrics: some View {
+    private func usageMetrics(models: [ModelUsageSummary]?) -> some View {
         let snapshot = budgetSnapshot
         let requestCount = snapshot?.requestCount.flatMap { $0 >= 0 ? $0 : nil }
         let sameMonth = snapshot.map { historyCalendar.isDate($0.fetchedAt, equalTo: presentationDate, toGranularity: .month) } ?? false
         let requests = account.kind == .deepseek && !sameMonth ? nil : requestCount
-        let models = historyAccountID.flatMap { id in
-            DailyModelUsageService.models(accountID: id, provider: account.kind, day: selectedModelDate,
-                records: historyRecords ?? [], snapshot: snapshot, calendar: historyCalendar)
-        }
         let tokens = account.kind == .workbuddy2api
             ? (snapshot?.modelUsages == nil ? nil : snapshot?.workBuddyStats?.total.totalTokens)
             : DailyModelUsageService.tokenCount(models)
@@ -516,7 +502,7 @@ public struct AccountDetailView: View {
                 .help((account.kind == .workbuddy2api ? "网关全部账号本进程总 Token：" : "该日已获取模型 Token 合计：")
                     + (tokens.map { $0.formatted() } ?? "未知"))
         }
-        .font(.system(size: 9.5)).lineLimit(1).minimumScaleFactor(0.85)
+        .font(.caption2).lineLimit(1).minimumScaleFactor(0.85)
     }
 
     private var accountWebsiteURL: URL? {

@@ -7,19 +7,38 @@ enum SyncMerge {
         guard local.schemaVersion == RelaySyncData.currentSchemaVersion,
               remote.schemaVersion == RelaySyncData.currentSchemaVersion,
               local.settings.schemaVersion == RelaySettings.currentSchemaVersion,
+              local.hasValidThresholds, remote.hasValidThresholds,
               RelaySettings.refreshIntervalRange.contains(local.settings.refreshIntervalSeconds),
               RelaySettings.refreshIntervalRange.contains(remote.settings.refreshIntervalSeconds),
               remote.settings.schemaVersion == RelaySettings.currentSchemaVersion else {
             throw LocalRepositoryError.corruptData
         }
         let tombstones = local.deletedAccountIDs.merging(remote.deletedAccountIDs, uniquingKeysWith: max)
-        let accounts = try records(local.accounts + remote.accounts, id: { $0.id.uuidString }, date: { $0.updatedAt })
+        // A device-private reference must not influence the canonical winner of a tie.
+        let portable = (local.accounts + remote.accounts).map { account in
+            var copy = account
+            copy.credentialReference = account.id.uuidString
+            return copy
+        }
+        let accounts = try records(portable, id: { $0.id.uuidString }, date: { $0.updatedAt })
             .filter { second(tombstones[$0.id] ?? .distantPast) < second($0.updatedAt) }
-        let accountIDs = Set(accounts.map(\.id))
-        let snapshots = try records(local.snapshots + remote.snapshots, id: { $0.accountID.uuidString }, date: { $0.fetchedAt })
-            .filter { accountIDs.contains($0.accountID) }
-        let usage = try records(local.dailyUsage + remote.dailyUsage, id: { $0.id }, date: { $0.updatedAt })
-            .filter { accountIDs.contains($0.accountID) }
+        // Records have no origin of their own. Check each source against the
+        // winning configuration *before* comparing record timestamps.
+        let winners = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+        func matchingIDs(_ source: RelaySyncData) throws -> Set<UUID> {
+            guard Set(source.accounts.map(\.id)).count == source.accounts.count else {
+                throw LocalRepositoryError.corruptData
+            }
+            return Set(source.accounts.compactMap { candidate in
+                guard winners[candidate.id]?.destination == candidate.destination else { return nil }
+                return candidate.id
+            })
+        }
+        let left = try matchingIDs(local), right = try matchingIDs(remote)
+        let snapshots = try records(local.snapshots.filter { left.contains($0.accountID) } +
+            remote.snapshots.filter { right.contains($0.accountID) }, id: { $0.accountID.uuidString }, date: { $0.fetchedAt })
+        let usage = try records(local.dailyUsage.filter { left.contains($0.accountID) } +
+            remote.dailyUsage.filter { right.contains($0.accountID) }, id: { $0.id }, date: { $0.updatedAt })
 
         var localPreferences = local.settings
         var remotePreferences = remote.settings

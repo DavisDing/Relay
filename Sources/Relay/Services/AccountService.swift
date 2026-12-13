@@ -15,7 +15,7 @@ public struct AccountDraft: Sendable {
         providerKind: ProviderKind,
         baseURL: String,
         credential: ProviderCredential,
-        lowBalanceThreshold: Decimal? = Decimal(20),
+        lowBalanceThreshold: Decimal? = nil,
         monthlyBudget: MoneyValue? = nil,
         groupName: String? = nil,
         isPinned: Bool = false
@@ -54,6 +54,7 @@ public final class AccountService {
     private let adapters: ProviderAdapterRegistry
     private let rateService: RateService
     private let calendar: Calendar
+    private var credentialEdits = Set<UUID>()
 
     public init(
         repository: any LocalRepository,
@@ -70,13 +71,13 @@ public final class AccountService {
     }
 
     public func addAccount(_ draft: AccountDraft) async throws -> AccountConfiguration {
-        let account = try makeAccount(from: draft)
+        var account = try makeAccount(from: draft)
         let adapter = try adapters.adapter(for: account.providerKind)
 
         // Validate against the provider before persisting any local state.
-        let interval = try repository.settings().rateRefreshInterval
+        let settings = try repository.settings()
         let rate = try await adapter.fetchAccountRate(for: account, credential: draft.credential)
-            .applying(interval, calendar: calendar)
+            .applying(settings.rateRefreshInterval, calendar: calendar)
         try await adapter.validateAccount(account, credential: draft.credential)
         let snapshot = try await adapter.fetchSnapshot(
             for: account,
@@ -85,6 +86,11 @@ public final class AccountService {
             now: Date(),
             calendar: calendar
         )
+        if draft.providerKind != .workbuddy2api, draft.lowBalanceThreshold == nil,
+           (snapshot.balance?.currency ?? snapshot.rate.nativeCurrency) == settings.baseCurrency {
+            guard MoneyValue.isValidAmount(settings.defaultLowBalanceThreshold) else { throw AccountServiceError.invalidThreshold }
+            account.lowBalanceThreshold = settings.defaultLowBalanceThreshold
+        }
         let historyCalendar = account.providerKind == .deepseek
             ? DeepSeekUsageService.historyCalendar
             : calendar
@@ -112,7 +118,7 @@ public final class AccountService {
             catch { throw AccountServiceError.credentialRollbackFailed }
             throw error
         }
-        await rateService.seed(snapshot.rate)
+        await rateService.seed(snapshot.rate, for: account)
         return account
     }
 
@@ -134,6 +140,8 @@ public final class AccountService {
 
     private func makeAccount(from draft: AccountDraft) throws -> AccountConfiguration {
         try draft.validateRequiredFields()
+        if draft.providerKind != .workbuddy2api, let threshold = draft.lowBalanceThreshold,
+           !MoneyValue.isValidAmount(threshold) { throw AccountServiceError.invalidThreshold }
         try AccountPreferencesValidation.validate(monthlyBudget: draft.monthlyBudget, groupName: draft.groupName, provider: draft.providerKind)
         let name = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let address = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -159,7 +167,9 @@ public final class AccountService {
             providerKind: draft.providerKind,
             siteOrigin: origin,
             isEnabled: true,
-            lowBalanceThreshold: draft.providerKind == .workbuddy2api ? nil : draft.lowBalanceThreshold,
+            // A base-currency preference cannot be treated as an FX rate. Keep the
+            // product default for other currencies unless an explicit native value is given.
+            lowBalanceThreshold: draft.providerKind == .workbuddy2api ? nil : (draft.lowBalanceThreshold ?? RelaySettings.initialLowBalanceThreshold),
             monthlyBudget: draft.monthlyBudget,
             groupName: AccountOrganizationService.normalizedGroup(draft.groupName),
             isPinned: draft.isPinned,
@@ -177,7 +187,10 @@ public final class AccountService {
         deepSeekUserTokenUpdate: OptionalStringUpdate = .unchanged,
         preferences: AccountPreferencesUpdate = .unchanged
     ) async throws {
-        guard var account = try repository.account(id: accountID) else { return }
+        guard let original = try repository.account(id: accountID) else { throw AccountServiceError.accountChanged }
+        var account = original
+        if account.providerKind != .workbuddy2api, let lowBalanceThreshold,
+           !MoneyValue.isValidAmount(lowBalanceThreshold) { throw AccountServiceError.invalidThreshold }
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw AccountServiceError.missingRequiredFields(["账号显示名称"]) }
         if case let .set(monthlyBudget, groupName, isPinned) = preferences {
@@ -199,6 +212,8 @@ public final class AccountService {
             return false
         }()
         let credentialNeedsRead = replacementCredential != nil || tokenUpdateApplies || replacementBaseURL != nil
+        if credentialNeedsRead, !credentialEdits.insert(accountID).inserted { throw AccountServiceError.accountChanged }
+        defer { if credentialNeedsRead { credentialEdits.remove(accountID) } }
         let previousCredential: ProviderCredential?
         if credentialNeedsRead {
             do {
@@ -245,14 +260,17 @@ public final class AccountService {
 
         let credentialChanged = effectiveCredential != nil && effectiveCredential != previousCredential
         var rateToSeed: AccountRate?
-        if credentialNeedsRead || replacementBaseURL != nil {
+        if credentialNeedsRead {
+            guard try repository.account(id: accountID) == original else { throw AccountServiceError.accountChanged }
             guard let credential = effectiveCredential else { throw CredentialStoreError.notFound }
             let adapter = try adapters.adapter(for: account.providerKind)
             let interval = try repository.settings().rateRefreshInterval
             let rate = try await adapter.fetchAccountRate(for: account, credential: credential)
                 .applying(interval, calendar: calendar)
+            guard try repository.account(id: accountID) == original else { throw AccountServiceError.accountChanged }
             try await adapter.validateAccount(account, credential: credential)
             try Task.checkCancellation()
+            guard try repository.account(id: accountID) == original else { throw AccountServiceError.accountChanged }
             if credentialChanged {
                 try await credentialStore.save(credential, reference: account.credentialReference)
             }
@@ -264,22 +282,27 @@ public final class AccountService {
         account.updatedAt = nextUpdateDate(after: account.updatedAt)
         do {
             try Task.checkCancellation()
-            try repository.upsertAccount(account)
+            try repository.commitEdit(account, expected: original)
         } catch {
-            if credentialChanged {
+            if credentialChanged, let written = effectiveCredential {
                 do {
-                    if let previousCredential {
-                        try await credentialStore.save(previousCredential, reference: account.credentialReference)
-                    } else {
-                        try await credentialStore.delete(reference: account.credentialReference)
+                    let ref = original.credentialReference
+                    // Never restore a deleted account's credentials or undo another writer.
+                    if try await credentialStore.read(reference: ref) == written {
+                        let live = try repository.account(id: accountID)
+                        if live?.credentialReference == ref, let previousCredential {
+                            try await credentialStore.save(previousCredential, reference: ref)
+                        } else {
+                            try await credentialStore.delete(reference: ref)
+                        }
                     }
-                } catch {
-                    throw AccountServiceError.credentialRollbackFailed
-                }
+                } catch CredentialStoreError.notFound {
+                    // Concurrent deletion already completed cleanup.
+                } catch { throw AccountServiceError.credentialRollbackFailed }
             }
             throw error
         }
-        if let rateToSeed { await rateService.seed(rateToSeed) }
+        if let rateToSeed { await rateService.seed(rateToSeed, for: account) }
     }
 
     public func performSubAccountAction(parentID: UUID, externalID: String, action: ProviderSubAccountAction) async throws {
@@ -317,13 +340,28 @@ public final class AccountService {
         // Deleting the persisted account first makes the operation complete even
         // when an old/missing credential entry is already absent.
         try repository.deleteAccount(id: id)
-        do {
-            try await credentialStore.delete(reference: account.credentialReference)
-        } catch CredentialStoreError.notFound {
-            // The account can still be removed when its credential was already
-            // deleted (for example after an interrupted previous cleanup).
-        }
         await rateService.remove(accountID: id)
+        do { try await cleanUp(reference: account.credentialReference) }
+        catch { throw AccountServiceError.cleanupPending }
+    }
+
+    func retryCredentialCleanup() async throws {
+        let pending = try repository.pendingCredentialCleanup()
+        var failed = false
+        for reference in pending {
+            do { try await cleanUp(reference: reference) }
+            catch { failed = true }
+        }
+        if failed { throw AccountServiceError.cleanupPending }
+    }
+
+    private func cleanUp(reference: String) async throws {
+        // A restored account may have reclaimed a reference while cleanup was pending.
+        if try !repository.fetchAccounts().contains(where: { $0.credentialReference == reference }) {
+            do { try await credentialStore.delete(reference: reference) }
+            catch CredentialStoreError.notFound { /* already absent */ }
+        }
+        try repository.completeCredentialCleanup(reference: reference)
     }
 }
 
@@ -331,6 +369,9 @@ public enum AccountServiceError: LocalizedError {
     case missingRequiredFields([String])
     case credentialRollbackFailed
     case invalidExchangeRate
+    case accountChanged
+    case invalidThreshold
+    case cleanupPending
 
     public var errorDescription: String? {
         switch self {
@@ -338,6 +379,12 @@ public enum AccountServiceError: LocalizedError {
             return "请填写：" + fields.joined(separator: "、") + "。"
         case .credentialRollbackFailed:
             return "账户保存失败，且无法恢复本机凭据。请检查本地存储后重新录入凭据。"
+        case .accountChanged:
+            return "账户已被删除或修改，请重新打开后再编辑。"
+        case .invalidThreshold:
+            return "低余额阈值须为 0 至 1,000,000,000,000 之间的有效数字。"
+        case .cleanupPending:
+            return "账户已删除，本机凭据清理未完成。请在设置的「账户」页重试。"
         case .invalidExchangeRate:
             return "美元/人民币汇率必须是大于 0 的有效数字（例如 7.30）；留空使用站点汇率。"
         }

@@ -64,6 +64,22 @@ private enum AdaptiveLineChartChecks {
                 "dragging before the plot selects the first known sample")
         require(AdaptiveChartSelection.nearestIndex(to: 500, positions: [10, 60]) == 1,
                 "dragging after the plot selects the last known sample")
-        print("PASS: AdaptiveLineChart selection and annotation checks (24 assertions)")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let end = calendar.date(from: DateComponents(year: 2026, month: 3, day: 11, hour: 12))!
+        func point(_ offset: Int) -> DailySpendPoint {
+            let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: end))!
+            return DailySpendPoint(dateString: "display only", amount: 0, day: day)
+        }
+        let week = AdaptiveChartTimeline(points: [-6, -5, -3, -2, 0].map(point), weekEnding: end, calendar: calendar)
+        require(week.slots == [0, 1, 3, 4, 6], "missing days still occupy their calendar slots across DST")
+        require(week.segment(at: 1) != week.segment(at: 2), "missing day must interrupt the curve and fill")
+        require(week.segment(at: 2) == week.segment(at: 3), "adjacent days stay connected across a 23-hour day")
+        require(week.isIsolated(at: 4) && !week.isIsolated(at: 0), "a lone real zero must draw its own marker")
+        let single = AdaptiveChartTimeline(points: [point(-4)], weekEnding: end, calendar: calendar)
+        require(single.slots == [2] && single.lastSlot == 6 && single.isIsolated(at: 0), "retain both leading and trailing gaps")
+        let empty = AdaptiveChartTimeline(points: [], weekEnding: end, calendar: calendar)
+        require(empty.slots.isEmpty, "a week with no records has no selectable slots")
+        print("PASS: AdaptiveLineChart selection, annotation and calendar gap checks")
     }
 }

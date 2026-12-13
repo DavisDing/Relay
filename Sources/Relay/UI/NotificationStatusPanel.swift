@@ -10,7 +10,7 @@ struct NotificationStatusPanel: View {
                 Button("检查权限") { Task { await status.refresh() } }
                     .disabled(status.isTesting)
                 Button("测试通知") { Task { await status.test() } }
-                    .buttonStyle(RelaySecondaryCapsuleButtonStyle(isLoading: status.isTesting))
+                    .buttonStyle(RelayCapsuleButtonStyle(.secondary, isLoading: status.isTesting))
                     .disabled(status.isTesting)
             }
             if let message = status.deliveryMessage {

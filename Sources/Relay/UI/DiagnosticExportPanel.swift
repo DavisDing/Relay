@@ -29,7 +29,7 @@ struct DiagnosticExportPanel: View {
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 SettingsActionRow {
                     Button("取消") { preview = nil }
-                    Button("保存 JSON…") { save() }.buttonStyle(RelayPrimaryCapsuleButtonStyle())
+                    Button("保存 JSON…") { save() }.buttonStyle(RelayCapsuleButtonStyle(.primary))
                 }
             }.padding(20).frame(width: 420, height: 390).relayInitialFocus()
         }

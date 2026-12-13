@@ -32,7 +32,7 @@ public struct SettingsWindowView: View {
     @ObservedObject private var updateState: RelayUpdateState
     @State private var accountPendingDeletion: AccountModel?
 
-    private let schemaVersion: Int
+    @State private var settingsBaseline: RelaySettings
     private let syncStatus: SyncStatus
     private let syncConflictReport: SyncConflictReport?
     private let onResolveSyncConflict: ((SyncConflictDecision) async -> String?)?
@@ -60,7 +60,7 @@ public struct SettingsWindowView: View {
         onSave: @escaping (RelaySettings) -> String? = { _ in nil },
         initiallyManageAccounts: Bool = false
     ) {
-        self.schemaVersion = initialSettings.schemaVersion
+        _settingsBaseline = State(initialValue: initialSettings)
         self.initialGlobalShortcutConfiguration = initialGlobalShortcutConfiguration
         self.onApplyGlobalShortcut = onApplyGlobalShortcut
         self.syncStatus = syncStatus
@@ -101,12 +101,8 @@ public struct SettingsWindowView: View {
                 .disabled(!store.storageAvailability.isAvailable && selectedTab != .about)
                 .frame(maxHeight: .infinity)
                 .padding(.horizontal, 12)
-                .padding(.top, 8)
 
-            if let settingsSaveError {
-                Text(settingsSaveError).font(.system(size: 11)).foregroundStyle(.red)
-                    .padding(.horizontal, 14).padding(.vertical, 4)
-            }
+            RelayFormFeedback(error: settingsSaveError)
             RelayPageFooter {
                 Text(store.storageAvailability.isAvailable && storageWasAvailableOnOpen ? "关闭时自动保存" : "本地数据未载入，设置不保存")
                     .font(.system(size: 10))
@@ -136,10 +132,11 @@ public struct SettingsWindowView: View {
                 Task { await store.deleteAccount(id: id) }
             }
         } message: {
-            Text("将删除本机账户数据和凭据。已启用同步时，删除标记也会同步到其他设备；WordBuddy2Api 网关及其内部账号会一并从本机移除。")
+            Text("将删除本机账户数据和凭据。已启用同步时，删除标记也会同步到其他设备；workbuddy2api 网关及其内部账号会一并从本机移除。")
         }
         .onChange(of: store.transferRevision) { _, _ in
             let settings = store.settings
+            settingsBaseline = settings
             showTodayInMenuBar = settings.showTodayInMenuBar
             baseCurrency = settings.baseCurrency
             lowBalanceThreshold = NSDecimalNumber(decimal: settings.defaultLowBalanceThreshold).stringValue
@@ -170,21 +167,28 @@ public struct SettingsWindowView: View {
             settingsSaveError = "自动刷新间隔须为 1～1440 分钟。"
             return false
         }
-        guard let parsedThreshold = Decimal(string: lowBalanceThreshold.trimmingCharacters(in: .whitespacesAndNewlines), locale: Locale(identifier: "en_US_POSIX")),
-              !parsedThreshold.isNaN, parsedThreshold >= 0 else {
-            settingsSaveError = "低余额阈值须为非负数。"
+        guard let parsedThreshold = MoneyValue.parseThreshold(lowBalanceThreshold) else {
+            settingsSaveError = AccountServiceError.invalidThreshold.localizedDescription
             return false
         }
-        settingsSaveError = onSave(RelaySettings(
-                schemaVersion: schemaVersion,
-                refreshIntervalSeconds: minutes * 60,
-                rateRefreshInterval: rateRefreshInterval,
-                showTodayInMenuBar: showTodayInMenuBar,
-                baseCurrency: baseCurrency,
-                defaultLowBalanceThreshold: parsedThreshold,
-                historyRetention: historyRetention,
-                iCloudFileSyncEnabled: enableICloudFileSync
-            ))
+        let originalSeconds = settingsBaseline.refreshIntervalSeconds
+        let draft = RelaySettings(
+            schemaVersion: settingsBaseline.schemaVersion,
+            refreshIntervalSeconds: minutes == originalSeconds / 60 ? originalSeconds : minutes * 60,
+            rateRefreshInterval: rateRefreshInterval,
+            showTodayInMenuBar: showTodayInMenuBar,
+            baseCurrency: baseCurrency,
+            defaultLowBalanceThreshold: parsedThreshold,
+            historyRetention: historyRetention,
+            iCloudFileSyncEnabled: enableICloudFileSync
+        )
+        do {
+            guard let merged = try store.settingsToSave(draft, basedOn: settingsBaseline) else {
+                settingsSaveError = nil
+                return true
+            }
+            settingsSaveError = onSave(merged)
+        } catch { settingsSaveError = error.localizedDescription }
         return settingsSaveError == nil
     }
 

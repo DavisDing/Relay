@@ -93,6 +93,10 @@ public final class RecoverableLocalRepository: LocalRepository {
     public func commitNewAccount(_ account: AccountConfiguration, snapshot: ProviderSnapshot, history: [DailyUsageRecord]) throws {
         try requireBacking().commitNewAccount(account, snapshot: snapshot, history: history)
     }
+    public func pendingCredentialCleanup() throws -> Set<String> { try requireBacking().pendingCredentialCleanup() }
+    public func completeCredentialCleanup(reference: String) throws {
+        try requireBacking().completeCredentialCleanup(reference: reference)
+    }
     public func deleteAccount(id: UUID) throws { try requireBacking().deleteAccount(id: id) }
     public func snapshot(accountID: UUID) throws -> ProviderSnapshot? { try requireBacking().snapshot(accountID: accountID) }
     public func upsertSnapshot(_ snapshot: ProviderSnapshot) throws { try requireBacking().upsertSnapshot(snapshot) }

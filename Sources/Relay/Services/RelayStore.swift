@@ -13,6 +13,7 @@ public final class RelayStore: ObservableObject {
     @Published public private(set) var snapshots: [ProviderSnapshot] = []
     @Published public private(set) var isRefreshing = false
     @Published public private(set) var lastSyncedAt: Date?
+    @Published public private(set) var pendingCredentialCleanupCount = 0
     @Published public private(set) var globalErrorMessage: String?
     @Published public private(set) var syncErrorMessage: String?
     @Published public private(set) var syncStatus: SyncStatus = .idle
@@ -339,6 +340,14 @@ public final class RelayStore: ObservableObject {
             reloadFromRepository(synchronize: false)
             return nil
         } catch {
+            // A failed remote write may follow a successful local commit. Refresh
+            // the projection and obtain a fresh report before another decision.
+            reloadFromRepository(synchronize: false)
+            if case FileSyncError.dataChanged = error {
+                syncReloadPending = true
+            } else if let current = try? repository.syncData(), !report.matchesLocal(current) {
+                syncReloadPending = true
+            }
             let message = "无法处理同步冲突：" + Self.userFacingMessage(for: error)
             syncStatus = .conflicted
             syncErrorMessage = message
@@ -348,16 +357,34 @@ public final class RelayStore: ObservableObject {
 
     public func deleteAccount(id: UUID) async {
         guard storageAvailability.isAvailable, !isApplyingTransferredData else { return }
+        activeAccountMutations += 1
+        defer { activeAccountMutations -= 1 }
         refreshCoordinator.cancel(accountID: id)
         do {
             try await accountService.deleteAccount(id: id)
-            accountHealthStates.removeValue(forKey: id)
-            accountErrors.removeValue(forKey: id.uuidString)
             globalErrorMessage = nil
-            reloadFromRepository()
+        } catch AccountServiceError.cleanupPending {
+            globalErrorMessage = AccountServiceError.cleanupPending.localizedDescription
         } catch {
             globalErrorMessage = Self.userFacingMessage(for: error)
+            return
         }
+        // The deletion and tombstone are already durable even if cleanup failed.
+        accountHealthStates.removeValue(forKey: id)
+        accountErrors.removeValue(forKey: id.uuidString)
+        historyBackfillStates.removeValue(forKey: id)
+        reloadFromRepository()
+    }
+
+    func retryCredentialCleanup() async {
+        guard storageAvailability.isAvailable, !isApplyingTransferredData, pendingCredentialCleanupCount > 0 else { return }
+        activeAccountMutations += 1
+        defer { activeAccountMutations -= 1 }
+        do {
+            try await accountService.retryCredentialCleanup()
+            if globalErrorMessage == AccountServiceError.cleanupPending.localizedDescription { globalErrorMessage = nil }
+        } catch { globalErrorMessage = Self.userFacingMessage(for: error) }
+        reloadFromRepository(synchronize: false)
     }
 
     public func setEnabled(accountID: UUID, enabled: Bool) {
@@ -416,12 +443,36 @@ public final class RelayStore: ObservableObject {
         }
     }
 
+    /// Rebase only fields the user actually edited. The caller saves immediately
+    /// in this MainActor turn; unchanged drafts never trigger history pruning.
+    func settingsToSave(_ draft: RelaySettings, basedOn baseline: RelaySettings) throws -> RelaySettings? {
+        guard draft != baseline else { return nil }
+        let latest = try repository.settings()
+        var result = latest
+        func apply<Value: Equatable>(_ key: WritableKeyPath<RelaySettings, Value>) throws {
+            guard draft[keyPath: key] != baseline[keyPath: key] else { return }
+            guard latest[keyPath: key] == baseline[keyPath: key] || latest[keyPath: key] == draft[keyPath: key] else {
+                throw SettingsEditError.concurrentChange
+            }
+            result[keyPath: key] = draft[keyPath: key]
+        }
+        try apply(\.refreshIntervalSeconds)
+        try apply(\.rateRefreshInterval)
+        try apply(\.showTodayInMenuBar)
+        try apply(\.baseCurrency)
+        try apply(\.defaultLowBalanceThreshold)
+        try apply(\.historyRetention)
+        try apply(\.iCloudFileSyncEnabled)
+        return result == latest ? nil : result
+    }
+
     @discardableResult
     public func updateSettings(_ newSettings: RelaySettings) -> String? {
         guard storageAvailability.isAvailable, !isApplyingTransferredData else {
             return storageAvailability.message ?? "正在应用导入数据，请稍后保存。"
         }
         do {
+            guard MoneyValue.isValidAmount(newSettings.defaultLowBalanceThreshold) else { throw AccountServiceError.invalidThreshold }
             try repository.updateSettings(newSettings)
             globalErrorMessage = nil
             reloadFromRepository()
@@ -458,7 +509,7 @@ public final class RelayStore: ObservableObject {
         var tombstones = expectedLocal.deletedAccountIDs
         for account in validated.archive.accounts { tombstones.removeValue(forKey: account.id) }
         let changedDestinations = Set(validated.archive.accounts.filter { imported in
-            expectedLocal.accounts.contains { $0.id == imported.id && ($0.providerKind != imported.providerKind || $0.siteOrigin != imported.siteOrigin) }
+            expectedLocal.accounts.contains { $0.id == imported.id && $0.destination != imported.destination }
         }.map(\.id))
         let candidate = RelaySyncData(accounts: accounts, snapshots: expectedLocal.snapshots.filter { !changedDestinations.contains($0.accountID) },
             dailyUsage: expectedLocal.dailyUsage.filter { !changedDestinations.contains($0.accountID) }, settings: validated.archive.settings,
@@ -496,7 +547,7 @@ public final class RelayStore: ObservableObject {
         let now = Date()
         let configurations = source.accounts.map { original -> AccountConfiguration in
             var account = original
-            if let local = existing[account.id], local.providerKind == account.providerKind, local.siteOrigin == account.siteOrigin {
+            if let local = existing[account.id], local.destination == account.destination {
                 account.credentialReference = local.credentialReference
             } else {
                 // A changed destination must never receive a credential saved for another origin.
@@ -970,6 +1021,7 @@ public final class RelayStore: ObservableObject {
             let previousInterval = settings.refreshIntervalSeconds
             let loadedSettings = try repository.settings()
             let configurations = try repository.fetchAccounts()
+            let cleanupCount = try repository.pendingCredentialCleanup().count
             var loadedSnapshots: [ProviderSnapshot] = []
             var loadedHistory: [UUID: [DailyUsageRecord]] = [:]
             var loadedAccounts: [AccountModel] = []
@@ -990,6 +1042,7 @@ public final class RelayStore: ObservableObject {
                 globalErrorMessage = nil
             }
             settings = loadedSettings
+            pendingCredentialCleanupCount = cleanupCount
             presentationDate = now
             expectedAccountIDs = Set(configurations.filter { $0.isEnabled && !$0.isHidden && $0.providerKind != .workbuddy2api }.map(\.id))
             detailConfigurations = configurations
@@ -1209,4 +1262,9 @@ public final class RelayStore: ObservableObject {
         }
         return "本地数据暂时不可用。"
     }
+}
+
+enum SettingsEditError: LocalizedError {
+    case concurrentChange
+    var errorDescription: String? { "同一项设置已在其他位置修改。请放弃更改后重新打开设置，核对最新值。" }
 }

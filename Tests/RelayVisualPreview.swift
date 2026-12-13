@@ -12,12 +12,15 @@ struct RelayVisualPreview {
         app.setActivationPolicy(.regular)
         let repository = InMemoryLocalRepository()
         let now = Date()
+        var partialAccountID: UUID?
         for (index, provider) in [ProviderKind.deepseek, .deepseek, .pipio, .deepseek].enumerated() {
             let names = ["个人账户", "实验账户", "工作账户", "用于检查长名称与缺失数据的账户"]
             let account = AccountConfiguration(displayName: names[index], providerKind: provider,
                 siteOrigin: URL(string: provider == .deepseek ? "https://api.deepseek.com" : "https://pipio.io")!,
+                isHidden: index == 3,
                 monthlyBudget: index == 1 ? nil : MoneyValue(amount: index == 2 ? 50 : 200, currency: .cny),
                 groupName: "预览示例", isPinned: index == 0, sortOrder: index)
+            if index == 3 { partialAccountID = account.id }
             try repository.upsertAccount(account)
             let todayAmounts: [Decimal] = [Decimal(string: "12.80")!, Decimal(string: "6.42")!, Decimal(string: "23.64")!, 0]
             let balances: [Decimal] = [Decimal(string: "1234.56")!, Decimal(string: "38.17")!, Decimal(string: "151.83")!, 87]
@@ -37,7 +40,7 @@ struct RelayVisualPreview {
                 freshness: index == 3 ? .partial : .fresh, rate: rate))
             let calendar = BudgetService.calendar(for: provider)
             for offset in -6...0 {
-                if index == 3 { continue }
+                if index == 3 || (index == 1 && [-5, -2].contains(offset)) { continue }
                 let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now))!
                 try repository.upsertDailyUsage(DailyUsageRecord(accountID: account.id, day: day,
                     spend: MoneyValue(amount: todayAmounts[index] + Decimal(offset % 3), currency: .cny), modelUsages: models))
@@ -65,7 +68,7 @@ struct RelayVisualPreview {
             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Relay UI 预览 · 离线示例"
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: RelayPreviewGallery(store: store))
+        window.contentView = NSHostingView(rootView: RelayPreviewGallery(store: store, partialAccountID: partialAccountID))
         window.center()
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
@@ -79,11 +82,12 @@ private final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
 
 private struct RelayPreviewGallery: View {
     @ObservedObject var store: RelayStore
+    let partialAccountID: UUID?
     @State private var page = "首页"
     @State private var deletion: AccountModel?
     @State private var selectedAccountID: String?
     @State private var darkAppearance = false
-    private let pages = ["首页", "添加账户", "编辑账户", "账户详情", "设置", "批量整理"]
+    private let pages = ["首页", "消费总览", "添加账户", "编辑账户", "账户详情", "设置", "批量整理"]
 
     var body: some View {
         VStack(spacing: 10) {
@@ -95,6 +99,12 @@ private struct RelayPreviewGallery: View {
                 Text("浅色").tag(false)
                 Text("深色").tag(true)
             }.pickerStyle(.segmented).frame(width: 140)
+            if page == "首页", let id = partialAccountID, store.accountConfiguration(id: id) != nil {
+                Toggle("包含今日消费未知的示例账户", isOn: Binding(
+                    get: { store.accountConfiguration(id: id)?.isHidden == false },
+                    set: { store.setHidden(accountID: id, hidden: !$0) }
+                )).toggleStyle(.checkbox)
+            }
             if page == "账户详情" {
                 Picker("预览账户", selection: Binding(get: { selectedAccountID ?? store.accounts.first?.id ?? "" },
                     set: { selectedAccountID = $0 })) {
@@ -131,14 +141,20 @@ private struct RelayPreviewGallery: View {
                 .frame(width: previewSize.width, height: previewSize.height)
                 .environment(\.colorScheme, colorScheme)
                 .preferredColorScheme(colorScheme)
-                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .clipShape(RoundedRectangle(cornerRadius: RelayVisualStyle.panelCornerRadius, style: .continuous))
         }
     }
 
     @ViewBuilder private var content: some View {
         switch page {
+        case "消费总览":
+            ConsumptionOverviewView(store: store, onClose: { page = "首页" })
         case "添加账户":
-            AccountAddModalView(onDismiss: { page = "首页" }, onSave: { _ in
+            AccountAddModalView(onDismiss: { page = "首页" }, onSave: { draft in
+                try draft.validateRequiredFields()
+                throw ProviderError.unsupportedProvider
+            }, onProbe: { draft in
+                try draft.validateRequiredFields()
                 throw ProviderError.unsupportedProvider
             })
         case "编辑账户":
@@ -165,7 +181,7 @@ private struct RelayPreviewGallery: View {
         default:
             MainPopoverView(store: store, onPresentAddAccount: { page = "添加账户" },
                 onPresentSettings: { page = "设置" }, onPresentDetail: { selectedAccountID = $0.id; page = "账户详情" },
-                onPresentEdit: { _ in page = "编辑账户" })
+                onPresentEdit: { _ in page = "编辑账户" }, onPresentConsumptionOverview: { page = "消费总览" })
         }
     }
 }

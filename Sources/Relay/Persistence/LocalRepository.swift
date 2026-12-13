@@ -6,6 +6,8 @@ public protocol LocalRepository: AnyObject {
     @MainActor func upsertAccount(_ account: AccountConfiguration) throws
     @MainActor func commitNewAccount(_ account: AccountConfiguration, snapshot: ProviderSnapshot, history: [DailyUsageRecord]) throws
     @MainActor func deleteAccount(id: UUID) throws
+    @MainActor func pendingCredentialCleanup() throws -> Set<String>
+    @MainActor func completeCredentialCleanup(reference: String) throws
     @MainActor func snapshot(accountID: UUID) throws -> ProviderSnapshot?
     @MainActor func upsertSnapshot(_ snapshot: ProviderSnapshot) throws
     /// Commit a refreshed snapshot and its history together, or leave both unchanged.
@@ -23,6 +25,27 @@ public protocol LocalRepository: AnyObject {
 }
 
 extension LocalRepository {
+    @MainActor public func pendingCredentialCleanup() throws -> Set<String> { [] }
+    @MainActor public func completeCredentialCleanup(reference: String) throws {}
+
+    // MainActor keeps the comparison and write in a single, non-suspending turn.
+    @MainActor func commitEdit(_ edited: AccountConfiguration, expected: AccountConfiguration) throws {
+        guard edited.id == expected.id, try account(id: edited.id) == expected else {
+            throw AccountServiceError.accountChanged
+        }
+        if edited.destination == expected.destination {
+            try upsertAccount(edited)
+            return
+        }
+        // A gateway move must drop its old process baseline and history in the same commit.
+        let current = try syncData()
+        let candidate = RelaySyncData(accounts: current.accounts.map { $0.id == edited.id ? edited : $0 },
+            snapshots: current.snapshots.filter { $0.accountID != edited.id },
+            dailyUsage: current.dailyUsage.filter { $0.accountID != edited.id }, settings: current.settings,
+            settingsUpdatedAt: current.settingsUpdatedAt, deletedAccountIDs: current.deletedAccountIDs)
+        guard try replaceNonsecretData(candidate, expected: current) else { throw AccountServiceError.accountChanged }
+    }
+
     @MainActor public func commitNewAccount(_ account: AccountConfiguration, snapshot: ProviderSnapshot, history: [DailyUsageRecord]) throws {
         let current = try syncData()
         guard !current.accounts.contains(where: { $0.id == account.id }), snapshot.accountID == account.id,
@@ -46,9 +69,7 @@ extension LocalRepository {
     }
 
     @MainActor public func applyPreparedSyncData(_ data: RelaySyncData, expected: RelaySyncData) throws -> Bool {
-        guard try syncData().hasSameContent(as: expected) else { return false }
-        try mergeSyncData(data)
-        return true
+        try replaceNonsecretData(data.preservingLocalCredentialReferences(from: expected), expected: expected)
     }
 }
 
@@ -58,7 +79,7 @@ extension RelaySyncData {
         let existing = Dictionary(local.accounts.map { ($0.id, $0) }, uniquingKeysWith: { left, _ in left })
         let mapped = accounts.map { incoming -> AccountConfiguration in
             var account = incoming
-            if let previous = existing[account.id], previous.providerKind == account.providerKind, previous.siteOrigin == account.siteOrigin {
+            if let previous = existing[account.id], previous.destination == account.destination {
                 account.credentialReference = previous.credentialReference
             } else {
                 account.credentialReference = UUID().uuidString
@@ -105,6 +126,8 @@ public final class FileLocalRepository: LocalRepository {
         var settings: RelaySettings
         var settingsUpdatedAt: Date?
         var deletedAccountIDs: [UUID: Date]
+        // Opaque local references only. Never part of RelaySyncData or backups.
+        var cleanupReferences: Set<String>?
 
         init(
             schemaVersion: Int = 2,
@@ -124,7 +147,7 @@ public final class FileLocalRepository: LocalRepository {
             self.deletedAccountIDs = deletedAccountIDs
         }
 
-        enum CodingKeys: String, CodingKey { case schemaVersion, accounts, snapshots, dailyUsage, settings, settingsUpdatedAt, deletedAccountIDs }
+        enum CodingKeys: String, CodingKey { case schemaVersion, accounts, snapshots, dailyUsage, settings, settingsUpdatedAt, deletedAccountIDs, cleanupReferences }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -135,6 +158,7 @@ public final class FileLocalRepository: LocalRepository {
             dailyUsage = try c.decodeIfPresent([DailyUsageRecord].self, forKey: .dailyUsage) ?? []
             settingsUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .settingsUpdatedAt)
             settings = try c.decodeIfPresent(RelaySettings.self, forKey: .settings) ?? RelaySettings()
+            cleanupReferences = try c.decodeIfPresent(Set<String>.self, forKey: .cleanupReferences)
             deletedAccountIDs = try c.decodeIfPresent([UUID: Date].self, forKey: .deletedAccountIDs) ?? [:]
             guard settings.schemaVersion <= RelaySettings.currentSchemaVersion else { throw LocalRepositoryError.unsupportedVersion }
         }
@@ -259,8 +283,20 @@ public final class FileLocalRepository: LocalRepository {
         try commit(candidate)
     }
 
+    public func pendingCredentialCleanup() throws -> Set<String> { state.cleanupReferences ?? [] }
+
+    public func completeCredentialCleanup(reference: String) throws {
+        var candidate = state
+        guard candidate.cleanupReferences?.remove(reference) != nil else { return }
+        if candidate.cleanupReferences?.isEmpty == true { candidate.cleanupReferences = nil }
+        try commit(candidate)
+    }
+
     public func deleteAccount(id: UUID) throws {
         var candidate = state
+        if let reference = candidate.accounts.first(where: { $0.id == id })?.credentialReference {
+            candidate.cleanupReferences = (candidate.cleanupReferences ?? []).union([reference])
+        }
         candidate.accounts.removeAll(where: { $0.id == id })
         candidate.snapshots.removeAll(where: { $0.accountID == id })
         candidate.dailyUsage.removeAll(where: { $0.accountID == id })
@@ -450,6 +486,7 @@ public final class InMemoryLocalRepository: LocalRepository {
     private var storedSettings = RelaySettings()
     private var settingsUpdatedAt: Date?
     private var deletedAccountIDs: [UUID: Date] = [:]
+    private var cleanupReferences = Set<String>()
 
     public init() {}
     public func fetchAccounts() throws -> [AccountConfiguration] {
@@ -457,7 +494,10 @@ public final class InMemoryLocalRepository: LocalRepository {
     }
     public func account(id: UUID) throws -> AccountConfiguration? { accounts[id] }
     public func upsertAccount(_ account: AccountConfiguration) throws { accounts[account.id] = account }
+    public func pendingCredentialCleanup() throws -> Set<String> { cleanupReferences }
+    public func completeCredentialCleanup(reference: String) throws { cleanupReferences.remove(reference) }
     public func deleteAccount(id: UUID) throws {
+        if let reference = accounts[id]?.credentialReference { cleanupReferences.insert(reference) }
         deletedAccountIDs[id] = max(Date(), accounts[id]?.updatedAt ?? .distantPast, deletedAccountIDs[id] ?? .distantPast)
         accounts.removeValue(forKey: id); snapshots.removeValue(forKey: id)
         usage = usage.filter { $0.value.accountID != id }

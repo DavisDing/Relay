@@ -21,15 +21,12 @@ struct SettingsGeneralPage: View {
                 .labelsHidden()
             }
 
-            Divider().opacity(0.4)
             SettingsSection("菜单栏") {
-                SettingsToggleRow(title: "固定菜单栏宽度 · 70pt",
-                                  detail: "长数字可在悬停提示中查看。", isOn: $fixedMenuBarWidth)
+                SettingsToggleRow(title: "固定菜单栏宽度", detail: "70 pt，悬停可查看完整金额。", isOn: $fixedMenuBarWidth)
                 SettingsToggleRow(title: "显示今日消耗",
                                   detail: "仅显示消费数值；数据不全时自动隐藏。", isOn: $showTodayInMenuBar)
             }
 
-            Divider().opacity(0.4)
             SettingsSection("折算与低余额预警") {
                 HStack {
                     Text("基准币种")
@@ -43,7 +40,7 @@ struct SettingsGeneralPage: View {
                     .frame(width: 112)
                 }
                 HStack(spacing: 8) {
-                    Text("预警阈值")
+                    Text("默认低余额阈值")
                     Spacer()
                     TextField("20.00", text: $lowBalanceThreshold)
                         .relayFormField()
@@ -53,7 +50,7 @@ struct SettingsGeneralPage: View {
                         .accessibilityHint("以基准折算币种计价")
                     Text(baseCurrency.rawValue).foregroundStyle(.secondary)
                 }
-                SettingsHint("折算余额低于阈值时，菜单栏与账户卡片标红预警。")
+                SettingsHint("用于新增的同币种账户。其他币种默认 20，可在编辑账户时调整。")
                 SettingsToggleRow(title: "低余额系统通知", isOn: $lowBalanceNotificationsEnabled)
             }
         }

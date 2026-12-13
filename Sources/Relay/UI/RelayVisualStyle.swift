@@ -7,32 +7,23 @@ public enum RelayVisualStyle {
     public static let panelHeight: CGFloat = 480
     public static let detailPanelWidth: CGFloat = 350
     public static let detailPanelHeight: CGFloat = 500
-    public static let formPanelWidth: CGFloat = 320
-    public static let formPanelHeight: CGFloat = 480
-    public static let settingsPanelWidth: CGFloat = 320
-    public static let settingsPanelHeight: CGFloat = 500
-    public static let auxiliaryPanelCornerRadius: CGFloat = 16
+    public static let formPanelWidth: CGFloat = panelWidth
+    public static let formPanelHeight: CGFloat = panelHeight
+    public static let settingsPanelWidth: CGFloat = panelWidth
+    public static let settingsPanelHeight: CGFloat = panelHeight
+    public static let auxiliaryPanelCornerRadius: CGFloat = panelCornerRadius
     public static let buttonHeight: CGFloat = 26
     public static let iconButtonDiameter: CGFloat = 24
     public static let inputHeight: CGFloat = 28
     public static let navigationHeight: CGFloat = 30
-    public static let buttonFontSize: CGFloat = 12
-    public static let bodyFontSize: CGFloat = 12
+    static let fieldLabelFont = Font.caption.weight(.medium)
+    static let sectionFont = Font.callout.weight(.semibold)
+    static let amountFont = Font.system(size: 32, weight: .semibold).monospacedDigit()
     public static let radiusSmall: CGFloat = 8
     public static let radiusMedium: CGFloat = 10
-    public static let radiusCard: CGFloat = 13
-    public static let radiusPanel: CGFloat = 16
-    public static let radiusLarge: CGFloat = 24
-    public static let radiusFAB: CGFloat = 16
-    public static let cardCornerRadius: CGFloat = radiusCard
-    public static let panelCornerRadius: CGFloat = radiusPanel
-    public static let spacingTight: CGFloat = 8
-    public static let spacingStandard: CGFloat = 12
+    public static let cardCornerRadius: CGFloat = 13
+    public static let panelCornerRadius: CGFloat = 16
     public static let spacingSection: CGFloat = 16
-    public static let spacingLoose: CGFloat = 20
-    public static let accentColor: Color = .accentColor
-    public static let destructiveColor: Color = .red
-    public static let darkCardColor = Color(nsColor: .controlBackgroundColor)
     public static let disclosureAnimation = Animation.spring(response: 0.32, dampingFraction: 1)
 
     public static func preferredColorScheme(for mode: AppearanceMode) -> ColorScheme? {
@@ -57,6 +48,7 @@ struct RelayPageHeader: View {
                 .buttonStyle(RelayCircularIconButtonStyle())
                 .help("返回首页").accessibilityLabel("返回首页")
             Text(title).font(.system(size: 16, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if let accessorySystemImage {
                 Button(action: onAccessory) { Image(systemName: accessorySystemImage) }
@@ -79,8 +71,32 @@ struct RelayPageFooter<Content: View>: View {
     }
 }
 
+/// Keep the result by its action, even when the fields scroll off screen.
+struct RelayFormFeedback: View {
+    let error: String?
+    var success: String? = nil
+
+    var body: some View {
+        if let message = error ?? success {
+            let label = Label(message, systemImage: error == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(error == nil ? Color.primary : .red)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            ViewThatFits(in: .vertical) {
+                label
+                ScrollView { label }.frame(height: 72)
+            }
+            .frame(maxHeight: 72, alignment: .bottomLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+        }
+    }
+}
+
 private struct RelaySurface: ViewModifier {
-    enum Kind { case panel, content, inset, toolbar }
+    enum Kind { case panel, content, inset, toolbar, summary }
     let kind: Kind
     let cornerRadius: CGFloat
     @Environment(\.colorScheme) private var scheme
@@ -91,25 +107,20 @@ private struct RelaySurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background {
-                if kind == .panel || kind == .toolbar {
+                switch kind {
+                case .panel, .toolbar:
                     if reduceTransparency || contrast == .increased {
                         shape.fill(Color(nsColor: .windowBackgroundColor))
                     } else {
                         shape.fill(.regularMaterial)
-                            .overlay {
-                                if kind == .panel {
-                                    shape.fill(scheme == .dark
-                                        ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.84)
-                                        : Color(red: 0.96, green: 0.97, blue: 0.99).opacity(0.82))
-                                } else {
-                                    shape.fill((scheme == .dark ? Color.black : Color.white).opacity(0.12))
-                                }
-                            }
                     }
-                } else {
-                    shape.fill(kind == .content
-                        ? Color(nsColor: .controlBackgroundColor)
-                        : Color.primary.opacity(scheme == .dark ? 0.07 : 0.035))
+                case .content, .summary:
+                    shape.fill(Color(nsColor: .controlBackgroundColor))
+                    if kind == .summary {
+                        shape.fill(Color.accentColor.opacity(scheme == .dark ? 0.09 : 0.055))
+                    }
+                case .inset:
+                    shape.fill(Color.primary.opacity(scheme == .dark ? 0.07 : 0.035))
                 }
             }
             .overlay {
@@ -121,65 +132,54 @@ private struct RelaySurface: ViewModifier {
     }
 }
 
-/// Press feedback is immediate; the release settles without overshoot.
-/// Only the release is animated, so a new press never waits for an animation.
-public struct RelayPrimaryCapsuleButtonStyle: ButtonStyle {
+/// The label keeps its intrinsic width while the action is in progress.
+/// The native Button owns activation and cancellation; only release animates.
+public struct RelayCapsuleButtonStyle: ButtonStyle {
+    public enum Emphasis { case primary, secondary }
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    public let height: CGFloat
-    public let isLoading: Bool
-    public init(height: CGFloat = RelayVisualStyle.buttonHeight, isLoading: Bool = false) {
-        self.height = height; self.isLoading = isLoading
-    }
-    public func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 6) {
-            if isLoading { ProgressView().controlSize(.small); Text("处理中…") }
-            else { configuration.label }
-        }
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 15)
-        .frame(minHeight: height)
-        .background(configuration.role == .destructive ? Color.red : .accentColor, in: Capsule())
-        .contentShape(Capsule())
-        .brightness(configuration.isPressed ? -0.08 : 0)
-        .opacity(isEnabled || isLoading ? 1 : 0.4)
-        .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
-        .animation(configuration.isPressed || reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 1), value: configuration.isPressed)
-        .allowsHitTesting(!isLoading)
-    }
-}
+    @Environment(\.colorSchemeContrast) private var contrast
+    let emphasis: Emphasis
+    let isLoading: Bool
 
-public struct RelaySecondaryCapsuleButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    public let height: CGFloat
-    public let isLoading: Bool
-    public init(height: CGFloat = RelayVisualStyle.buttonHeight, isLoading: Bool = false) {
-        self.height = height; self.isLoading = isLoading
+    public init(_ emphasis: Emphasis, isLoading: Bool = false) {
+        self.emphasis = emphasis
+        self.isLoading = isLoading
     }
+
     public func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 6) {
-            if isLoading { ProgressView().controlSize(.small); Text("处理中…") }
-            else { configuration.label }
-        }
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(configuration.role == .destructive ? Color.red : Color.accentColor)
-        .padding(.horizontal, 13)
-        .frame(minHeight: height)
-        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-        .overlay { Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5).allowsHitTesting(false) }
-        .contentShape(Capsule())
-        .brightness(configuration.isPressed ? -0.05 : 0)
-        .opacity(isEnabled || isLoading ? 1 : 0.4)
-        .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
-        .animation(configuration.isPressed || reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 1), value: configuration.isPressed)
-        .allowsHitTesting(!isLoading)
+        let primary = emphasis == .primary
+        let tint = configuration.role == .destructive ? Color.red : Color.accentColor
+        let pressed = isEnabled && !isLoading && configuration.isPressed
+        configuration.label
+            .font(.callout.weight(primary ? .semibold : .medium))
+            .foregroundStyle(primary ? .white : tint)
+            .opacity(isLoading ? 0 : 1)
+            .padding(.horizontal, primary ? 15 : 13)
+            .frame(minHeight: RelayVisualStyle.buttonHeight)
+            .background(primary ? tint : Color(nsColor: .controlBackgroundColor), in: Capsule())
+            .overlay {
+                if !primary || contrast == .increased {
+                    Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.55 : 0.12),
+                                           lineWidth: contrast == .increased ? 1 : 0.5)
+                }
+                if isLoading {
+                    ProgressView("处理中").labelsHidden().controlSize(.small).tint(primary ? .white : tint)
+                }
+            }
+            .contentShape(Capsule())
+            .brightness(pressed ? -0.08 : 0)
+            .opacity(isEnabled || isLoading ? 1 : 0.4)
+            .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
+            .animation(pressed || reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 1), value: pressed)
+            .allowsHitTesting(!isLoading)
+            .accessibilityValue(isLoading ? "处理中" : "")
     }
 }
 
 public struct RelayCircularIconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var contrast
     public let diameter: CGFloat
     public let isSelected: Bool
     public init(diameter: CGFloat = RelayVisualStyle.iconButtonDiameter, isSelected: Bool = false) {
@@ -188,10 +188,16 @@ public struct RelayCircularIconButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
             .frame(width: diameter, height: diameter)
-            .background(Color.primary.opacity(configuration.isPressed ? 0.12 : 0.04), in: Circle())
-            .contentShape(Circle())
+            .background((isSelected ? Color.accentColor : .primary)
+                .opacity(configuration.isPressed ? 0.2 : isSelected ? 0.12 : 0.05), in: Circle())
+            .overlay {
+                if contrast == .increased {
+                    Circle().strokeBorder(Color.primary.opacity(0.55), lineWidth: 1)
+                }
+            }
+            .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.4)
     }
 }
@@ -199,10 +205,30 @@ public struct RelayCircularIconButtonStyle: ButtonStyle {
 /// Rows give local feedback without scaling the surrounding list or typography.
 public struct RelayCardButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .contentShape(RoundedRectangle(cornerRadius: RelayVisualStyle.radiusCard))
-            .background(Color.accentColor.opacity(configuration.isPressed ? 0.09 : 0),
-                        in: RoundedRectangle(cornerRadius: RelayVisualStyle.radiusCard))
+        configuration.label.modifier(RelayRowFeedback(isPressed: configuration.isPressed))
+    }
+}
+
+private struct RelayRowFeedback: ViewModifier {
+    let isPressed: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        let pressed = isEnabled && isPressed
+        let active = isEnabled && hovering
+        let shape = RoundedRectangle(cornerRadius: RelayVisualStyle.radiusMedium, style: .continuous)
+        content
+            .contentShape(Rectangle())
+            .overlay {
+                shape.fill(Color.accentColor.opacity(pressed ? 0.14 : active ? 0.06 : 0)).allowsHitTesting(false)
+                if contrast == .increased && (pressed || active) {
+                    shape.strokeBorder(Color.primary, lineWidth: pressed ? 2 : 1).allowsHitTesting(false)
+                }
+            }
+            .onHover { hovering = $0 }
+            .opacity(isEnabled ? 1 : 0.45)
     }
 }
 
@@ -210,12 +236,12 @@ public struct RelayTextButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(.callout.weight(.medium))
             .foregroundStyle(configuration.role == .destructive ? Color.red : Color.accentColor)
             .padding(.horizontal, 6)
             .frame(minHeight: RelayVisualStyle.buttonHeight)
             .background(Color.accentColor.opacity(configuration.isPressed ? 0.1 : 0), in: Capsule())
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.4)
     }
 }
@@ -226,11 +252,11 @@ private struct RelayInputSurfaceModifier: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
     func body(content: Content) -> some View {
         content
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: cornerRadius))
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: cornerRadius))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(isFocused ? Color.accentColor : Color.primary.opacity(contrast == .increased ? 0.45 : 0.1),
-                                  lineWidth: isFocused ? 2 : 0.5)
+                                  lineWidth: isFocused ? 2 : contrast == .increased ? 1 : 0.5)
                     .allowsHitTesting(false)
             }
     }
@@ -241,7 +267,7 @@ private struct RelayFormFieldModifier: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
     func body(content: Content) -> some View {
         content.textFieldStyle(.plain)
-            .font(.system(size: RelayVisualStyle.bodyFontSize))
+            .font(.callout)
             .focused($isFocused)
             .padding(.horizontal, 10)
             .frame(minHeight: RelayVisualStyle.inputHeight)
@@ -265,7 +291,7 @@ struct RelaySearchField: View {
                     .accessibilityLabel("清除搜索")
             }
         }
-        .font(.system(size: 12)).padding(.horizontal, 10)
+        .font(.callout).padding(.horizontal, 10)
         .frame(height: RelayVisualStyle.inputHeight)
         .modifier(RelayInputSurfaceModifier(isFocused: isFocused, cornerRadius: 10))
     }
@@ -310,13 +336,16 @@ public extension View {
     func relayPanelSurface(cornerRadius: CGFloat = RelayVisualStyle.panelCornerRadius) -> some View {
         modifier(RelaySurface(kind: .panel, cornerRadius: cornerRadius)).relayInitialFocus()
     }
-    func relayGlassTile(cornerRadius: CGFloat = RelayVisualStyle.cardCornerRadius) -> some View {
+    func relaySummarySurface() -> some View {
+        modifier(RelaySurface(kind: .summary, cornerRadius: 14))
+    }
+    func relayContentSurface(cornerRadius: CGFloat = RelayVisualStyle.cardCornerRadius) -> some View {
         modifier(RelaySurface(kind: .content, cornerRadius: cornerRadius))
     }
     func relayInsetSurface(cornerRadius: CGFloat = RelayVisualStyle.radiusSmall) -> some View {
         modifier(RelaySurface(kind: .inset, cornerRadius: cornerRadius))
     }
-    func relayFloatingBarSurface(cornerRadius: CGFloat = RelayVisualStyle.radiusFAB) -> some View {
+    func relayFloatingBarSurface(cornerRadius: CGFloat = RelayVisualStyle.panelCornerRadius) -> some View {
         modifier(RelaySurface(kind: .toolbar, cornerRadius: cornerRadius))
     }
     func relayFormField() -> some View { modifier(RelayFormFieldModifier()) }

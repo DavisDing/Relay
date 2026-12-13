@@ -107,6 +107,10 @@ public struct SyncConflictReport: Sendable, Equatable {
     public let mergedData: RelaySyncData?
     public let requiresUserAction: Bool
 
+    func matchesLocal(_ current: RelaySyncData) -> Bool {
+        RelaySyncDataSafety.sanitized(current).hasSameContent(as: local.data)
+    }
+
     public init(
         status: SyncStatus,
         local: SyncCandidate,
@@ -119,7 +123,7 @@ public struct SyncConflictReport: Sendable, Equatable {
         self.local = local
         self.remoteCandidates = remoteCandidates
         self.conflicts = conflicts
-        self.mergedData = mergedData.map(RelaySyncDataSafety.sanitized)
+        self.mergedData = mergedData.map { RelaySyncDataSafety.sanitized($0) }
         self.requiresUserAction = requiresUserAction
     }
 }
@@ -368,6 +372,32 @@ public struct SyncConflictService: SyncConflictHandling, Sendable {
         }
     }
 
+    /// A user decision selects a whole candidate, not another last-write-wins
+    /// merge. Only device-local preferences and credential mappings stay local.
+    func selectedData(_ resolution: SyncResolutionResult, report: SyncConflictReport,
+                      current: RelaySyncData) throws -> RelaySyncData {
+        guard report.matchesLocal(current) else { throw FileSyncError.dataChanged }
+        if resolution.decision == .keepLocal { return current }
+        let selected = resolution.data
+        let ids = Set(selected.accounts.map(\.id))
+        guard selected.schemaVersion == RelaySyncData.currentSchemaVersion,
+              selected.settings.schemaVersion == RelaySettings.currentSchemaVersion,
+              RelaySettings.refreshIntervalRange.contains(selected.settings.refreshIntervalSeconds),
+              selected.hasValidThresholds,
+              ids.count == selected.accounts.count,
+              Set(selected.snapshots.map(\.accountID)).count == selected.snapshots.count,
+              Set(selected.dailyUsage.map(\.id)).count == selected.dailyUsage.count,
+              selected.snapshots.allSatisfy({ ids.contains($0.accountID) && $0.rate.accountID == $0.accountID }),
+              selected.dailyUsage.allSatisfy({ ids.contains($0.accountID) }) else {
+            throw LocalRepositoryError.corruptData
+        }
+        var preferences = selected.settings
+        preferences.iCloudFileSyncEnabled = current.settings.iCloudFileSyncEnabled
+        return RelaySyncData(exportedAt: selected.exportedAt, accounts: selected.accounts,
+            snapshots: selected.snapshots, dailyUsage: selected.dailyUsage, settings: preferences,
+            settingsUpdatedAt: selected.settingsUpdatedAt, deletedAccountIDs: selected.deletedAccountIDs)
+    }
+
     private static func candidateOrder(_ lhs: SyncCandidate, _ rhs: SyncCandidate) -> Bool {
         if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt < rhs.modifiedAt }
         return lhs.id < rhs.id
@@ -380,7 +410,9 @@ public struct SyncConflictService: SyncConflictHandling, Sendable {
 /// the original value. The actual ProviderCredential fields do not exist in
 /// RelaySyncData and therefore cannot be serialized by this projection.
 public enum RelaySyncDataSafety {
-    public static func sanitized(_ data: RelaySyncData) -> RelaySyncData {
+    public static func sanitized(_ data: RelaySyncData, forSyncFile: Bool = false) -> RelaySyncData {
+        var settings = data.settings
+        if forSyncFile { settings.iCloudFileSyncEnabled = false }
         let accounts = data.accounts.map { account in
             AccountConfiguration(
                 id: account.id,
@@ -406,7 +438,7 @@ public enum RelaySyncDataSafety {
             accounts: accounts,
             snapshots: data.snapshots,
             dailyUsage: data.dailyUsage,
-            settings: data.settings,
+            settings: settings,
             settingsUpdatedAt: data.settingsUpdatedAt,
             deletedAccountIDs: data.deletedAccountIDs
         )

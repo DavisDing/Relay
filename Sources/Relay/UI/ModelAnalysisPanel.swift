@@ -29,8 +29,8 @@ public struct ModelAnalysisPanel: View {
         VStack(alignment: .leading, spacing: 5) {
             Divider().opacity(0.45)
             HStack(spacing: 6) {
-                Text("模型用量").font(.system(size: 11, weight: .semibold))
-                Text(dateLabel).font(.system(size: 9)).foregroundStyle(.secondary)
+                Text("模型用量").font(RelayVisualStyle.sectionFont).accessibilityAddTraits(.isHeader)
+                Text(dateLabel).font(.caption2).foregroundStyle(.secondary)
                 Spacer(minLength: 2)
                 if let items, !items.isEmpty {
                     Menu {
@@ -44,8 +44,8 @@ public struct ModelAnalysisPanel: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text((topFive ? "Top 5 · " : "按") + (scope == .processCredits && sort == .spend ? "积分" : sort.rawValue))
-                            Image(systemName: "arrow.down").font(.system(size: 8))
-                        }.font(.system(size: 9)).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .medium))
+                        }.font(.caption2).foregroundStyle(.secondary)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).controlSize(.mini)
                     .foregroundStyle(.secondary).tint(.secondary).fixedSize()
@@ -67,14 +67,14 @@ public struct ModelAnalysisPanel: View {
                     column(unitCostTitle)
                     column(spendTitle)
                 }
-                .font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
+                .font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
                 .help(scope == .processCredits
                     ? "积分/百万：本进程累计积分 ÷ 本进程总 Token × 100 万；未知值显示 --。"
                     : "费用/百万：当日消费 ÷ 当日总 Token × 100 万；未知值显示 --。")
                 VStack(spacing: 2) {
                     ForEach(analysis.rows) { row in
                         ModelUsageColumns {
-                            Text(row.item.modelName).font(.system(size: 9))
+                            Text(row.item.modelName).font(.caption2)
                                 .lineLimit(1).truncationMode(.middle)
                                 .frame(maxWidth: .infinity, alignment: .leading).help(row.item.modelName)
                             column(row.item.tokenCount.map(RelayNumberFormatter.tokens) ?? "--")
@@ -92,8 +92,9 @@ public struct ModelAnalysisPanel: View {
                                     + "；" + shareTitle + (row.spendShare.map { "：" + RelayNumberFormatter.percent($0) } ?? "未知"))
                                 .accessibilityLabel(spendTitle + "：" + (spend ?? "未知"))
                         }
-                        .font(.system(size: 9.5)).monospacedDigit()
+                        .font(.caption2).monospacedDigit()
                         .frame(minHeight: 18)
+                        .accessibilityElement(children: .combine)
                     }
                 }
             } else {

@@ -20,6 +20,13 @@ public struct AccountConfiguration: Identifiable, Codable, Sendable, Equatable {
     public var createdAt: Date
     public var updatedAt: Date
 
+    struct Destination: Equatable, Sendable {
+        let kind: ProviderKind
+        let origin: URL
+    }
+
+    var destination: Destination { Destination(kind: providerKind, origin: siteOrigin) }
+
     private enum CodingKeys: String, CodingKey {
         case id, displayName, providerKind, siteOrigin, credentialReference, isEnabled, isHidden
         case lowBalanceThreshold, manualUSDToCNY, monthlyBudget, groupName, isPinned, sortOrder, createdAt, updatedAt
@@ -52,7 +59,7 @@ public struct AccountConfiguration: Identifiable, Codable, Sendable, Equatable {
         credentialReference: String? = nil,
         isEnabled: Bool = true,
         isHidden: Bool = false,
-        lowBalanceThreshold: Decimal? = Decimal(20),
+        lowBalanceThreshold: Decimal? = RelaySettings.initialLowBalanceThreshold,
         manualUSDToCNY: Decimal? = nil,
         monthlyBudget: MoneyValue? = nil,
         groupName: String? = nil,
@@ -133,6 +140,18 @@ public struct ProviderCredential: Codable, Sendable, Equatable, CustomStringConv
 }
 
 public struct MoneyValue: Codable, Sendable, Equatable {
+    static func isValidAmount(_ amount: Decimal) -> Bool {
+        !amount.isNaN && amount >= 0 && amount <= Decimal(1_000_000_000_000)
+    }
+
+    static func parseThreshold(_ input: String) -> Decimal? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.range(of: #"^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$"#, options: .regularExpression) != nil,
+              let amount = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
+              isValidAmount(amount) else { return nil }
+        return amount
+    }
+
     public let amount: Decimal
     public let currency: Currency
 
@@ -519,6 +538,7 @@ public enum HistoryRetention: String, Codable, CaseIterable, Sendable {
 
 public struct RelaySettings: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
+    public static let initialLowBalanceThreshold: Decimal = 20
     public static let refreshIntervalRange = 60...86_400
     public var snapshotMaximumAge: TimeInterval { max(120, Double(refreshIntervalSeconds) * 2) }
     public var refreshSleepNanoseconds: UInt64 {
@@ -540,7 +560,7 @@ public struct RelaySettings: Codable, Sendable, Equatable {
         rateRefreshInterval: RateRefreshInterval = .weekly,
         showTodayInMenuBar: Bool = true,
         baseCurrency: Currency = .cny,
-        defaultLowBalanceThreshold: Decimal = 20,
+        defaultLowBalanceThreshold: Decimal = Self.initialLowBalanceThreshold,
         historyRetention: HistoryRetention = .oneYear,
         iCloudFileSyncEnabled: Bool = false
     ) {
@@ -605,6 +625,11 @@ public struct RelaySyncData: Codable, Sendable, Equatable {
     public let settingsUpdatedAt: Date?
     public let settings: RelaySettings
     public let deletedAccountIDs: [UUID: Date]
+
+    var hasValidThresholds: Bool {
+        MoneyValue.isValidAmount(settings.defaultLowBalanceThreshold) &&
+            accounts.allSatisfy { $0.lowBalanceThreshold.map(MoneyValue.isValidAmount) ?? true }
+    }
 
     public init(
         schemaVersion: Int = Self.currentSchemaVersion,

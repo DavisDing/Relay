@@ -103,8 +103,8 @@ public struct AccountEditModalView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if account.kind == .workbuddy2api {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("网关地址").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                            TextField("http://localhost:7863", text: $gatewayURL).relayFormField()
+                            Text("网关地址").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
+                            TextField("http://localhost:7863", text: $gatewayURL).relayFormField().accessibilityLabel("网关地址")
                         }
                     } else {
                         Text(account.baseURL).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -112,13 +112,13 @@ public struct AccountEditModalView: View {
 
                     HStack(alignment: .top, spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("账户名称").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                            TextField("账户名称", text: $displayName).relayFormField()
+                            Text("账户名称").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
+                            TextField("账户名称", text: $displayName).relayFormField().accessibilityLabel("账户名称")
                         }
                         if account.kind != .workbuddy2api {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("低余额 · " + account.currency.rawValue)
-                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                                    .font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
                                 TextField("20", text: $threshold).relayFormField()
                                     .accessibilityLabel("低余额阈值，账户原生币种 " + account.currency.rawValue)
                             }.frame(width: 110)
@@ -142,7 +142,7 @@ public struct AccountEditModalView: View {
                     }
                     Divider()
                     Text("替换凭据（可选，留空保持不变）")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        .font(RelayVisualStyle.sectionFont).foregroundStyle(.secondary)
                     SecureField(account.kind == .pipio ? "新的管理令牌" : "新的 API Key", text: $replacementSecret)
                         .relayFormField()
                     if account.kind == .pipio {
@@ -155,7 +155,7 @@ public struct AccountEditModalView: View {
                         Toggle("清空已保存的 userToken", isOn: $clearDeepSeekUserToken)
                             .font(.system(size: 11))
                         Text("不填写且不勾选不会修改；填写后用于历史用量；勾选会清空并恢复为仅查询余额。")
-                            .font(.system(size: 10))
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -163,9 +163,7 @@ public struct AccountEditModalView: View {
             }
             .disabled(isSaving)
 
-            if let errorMessage {
-                Text(errorMessage).font(.system(size: 11)).foregroundStyle(.red).padding(.horizontal, 14)
-            }
+            RelayFormFeedback(error: errorMessage)
 
             RelayPageFooter {
                 Spacer(minLength: 4)
@@ -177,7 +175,7 @@ public struct AccountEditModalView: View {
                 } label: {
                     Text("保存")
                 }
-                .buttonStyle(RelayPrimaryCapsuleButtonStyle(isLoading: isSaving))
+                .buttonStyle(RelayCapsuleButtonStyle(.primary, isLoading: isSaving))
                 .disabled(isSaving)
             }
         }
@@ -203,16 +201,16 @@ public struct AccountEditModalView: View {
 
     private var historyBackfillControls: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("历史回填").font(.system(size: 12, weight: .semibold))
+            Text("历史回填").font(RelayVisualStyle.sectionFont)
             HStack(spacing: 8) {
                 Button("回填近 7 日") { onHistoryBackfill(7) }
                 Button("回填近 30 日") { onHistoryBackfill(30) }
-            }.buttonStyle(.bordered).controlSize(.small)
+            }.buttonStyle(RelayCapsuleButtonStyle(.secondary))
                 .disabled(!account.isEnabled || historyBackfillState?.isActive == true || hasUnsavedHistoryConfiguration)
             Text(hasUnsavedHistoryConfiguration ? "请先保存凭据变更，再打开编辑账户进行回填。" : account.isEnabled
                 ? "仅补齐今天以前的记录；使用已保存的凭据，今天由正常刷新更新。"
                 : "账户已停用，启用后可回填历史。")
-                .font(.system(size: 10)).foregroundStyle(.secondary)
+                .font(.caption2).foregroundStyle(.secondary)
             if let state = historyBackfillState {
                 if state.isActive {
                     HStack {
@@ -221,7 +219,7 @@ public struct AccountEditModalView: View {
                             .disabled(state.phase == .cancelling)
                     }
                 }
-                Text(state.message).font(.system(size: 10))
+                Text(state.message).font(.caption2)
                     .foregroundStyle(state.phase == .failed ? Color.red : Color.secondary)
             }
         }
@@ -231,7 +229,7 @@ public struct AccountEditModalView: View {
         VStack(alignment: .leading, spacing: 8) {
             if account.kind == .pipio {
                 Text("额度换算参数（站点提供，只读）")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(RelayVisualStyle.sectionFont)
                 Text("quota_per_unit：\(number(account.quotaPerUnit))")
                     .font(.system(size: 12, design: .monospaced))
                 Text("原生金额 = 额度 ÷ quota_per_unit；此参数不是美元/人民币汇率。")
@@ -239,7 +237,7 @@ public struct AccountEditModalView: View {
             }
             if account.kind != .pipio {
                 Text("美元 / 人民币汇率")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(RelayVisualStyle.sectionFont)
                 Text("站点汇率：\(number(account.siteUSDToCNY))\(account.siteRateIsExpired ? "（已过期）" : "")")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 HStack {
@@ -266,8 +264,8 @@ public struct AccountEditModalView: View {
     private func save() {
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "显示名称不能为空。"; return }
-        let parsedThreshold = Decimal(string: threshold.trimmingCharacters(in: .whitespacesAndNewlines), locale: Locale(identifier: "en_US_POSIX"))
-        guard account.kind == .workbuddy2api || parsedThreshold != nil else { errorMessage = "低余额阈值必须是数字。"; return }
+        let parsedThreshold = MoneyValue.parseThreshold(threshold)
+        guard account.kind == .workbuddy2api || parsedThreshold != nil else { errorMessage = AccountServiceError.invalidThreshold.localizedDescription; return }
 
         let rateUpdate: ManualExchangeRateUpdate
         do {

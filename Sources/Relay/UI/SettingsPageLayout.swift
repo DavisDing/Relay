@@ -36,46 +36,43 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 @MainActor
 struct SettingsTabBar: View {
     @Binding var selectedTab: SettingsTab
+    @Namespace private var indicator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(SettingsTab.allCases) { tab in
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 1)) {
-                        selectedTab = tab
-                    }
-                } label: {
+                let selected = selectedTab == tab
+                Button { selectedTab = tab } label: {
                     VStack(spacing: 4) {
                         Image(systemName: tab.systemImage)
                             .font(.system(size: 16, weight: .regular))
-                            .symbolVariant(selectedTab == tab ? .fill : .none)
+                            .symbolVariant(selected ? .fill : .none)
                         Text(tab.title)
-                            .font(.system(size: 10, weight: selectedTab == tab ? .semibold : .regular))
+                            .font(.caption2.weight(selected ? .semibold : .regular))
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(selectedTab == tab ? Color.accentColor : Color.secondary)
-                    .background(
-                        selectedTab == tab ? Color.accentColor.opacity(0.08) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .overlay(alignment: .bottom) {
-                        if selectedTab == tab {
-                            Capsule().fill(RelayVisualStyle.accentColor).frame(width: 16, height: 2)
+                    .foregroundStyle(selected ? Color.accentColor : contrast == .increased ? Color.primary : .secondary)
+                    .background {
+                        if selected {
+                            let shape = RoundedRectangle(cornerRadius: RelayVisualStyle.radiusMedium, style: .continuous)
+                            shape.fill(Color(nsColor: .controlBackgroundColor))
+                                .overlay { shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.55 : 0.08)) }
+                                .matchedGeometryEffect(id: "selectedTab", in: indicator)
+                                .allowsHitTesting(false)
                         }
                     }
-                    // 让整个分页单元格（包括图标和文字周围的空白）参与命中测试。
-                    // 未选中项使用透明背景，若没有显式 contentShape，SwiftUI 可能只命中实际绘制内容。
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+                .buttonStyle(RelayCardButtonStyle())
+                .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityLabel(tab.title)
             }
         }
-        .padding(4)
-        .padding(.horizontal, 16)
+        // Scope motion to the tab strip. Forms, scroll position and focus switch immediately.
+        .animation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation, value: selectedTab)
+        .padding(.horizontal, 14).padding(.bottom, 4)
     }
 }
 
@@ -84,15 +81,15 @@ struct SettingsPageScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16, content: content)
+        ScrollView {
+            VStack(alignment: .leading, spacing: RelayVisualStyle.spacingSection, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 8)
         }
-        .font(.system(size: 12))
+        .font(.callout)
         .controlSize(.small)
-        .buttonStyle(RelaySecondaryCapsuleButtonStyle())
+        .buttonStyle(RelayCapsuleButtonStyle(.secondary))
     }
 }
 
@@ -108,13 +105,13 @@ struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(RelayVisualStyle.sectionFont)
+                .padding(.leading, 4)
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 10, content: content)
-                .padding(12).frame(maxWidth: .infinity, alignment: .leading).relayGlassTile()
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading).relayContentSurface()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -126,7 +123,7 @@ struct SettingsHint: View {
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text)
-            .font(.system(size: 10))
+            .font(.caption2)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -140,7 +137,7 @@ struct SettingsActionRow<Content: View>: View {
             Spacer(minLength: 0)
             content()
         }
-        .buttonStyle(RelaySecondaryCapsuleButtonStyle())
+        .buttonStyle(RelayCapsuleButtonStyle(.secondary))
     }
 }
 
@@ -151,16 +148,16 @@ struct SettingsToggleRow: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
+        Toggle(isOn: $isOn) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 12, weight: .medium))
+                Text(title).font(.callout.weight(.medium))
                 if let detail { SettingsHint(detail) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(title, isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
         }
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .accessibilityLabel(title)
+        .accessibilityHint(detail ?? "")
     }
 }

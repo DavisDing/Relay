@@ -56,8 +56,8 @@ enum SyncSafetyChecks {
         try check(FileSyncService.lastSyncStatus == .merged && FileSyncService.performanceDiagnostics.succeeded, "Retry can complete after a partial exchange")
         try check(try repo.fetchAccounts().count == 1, "Retry is idempotent")
 
-        let report = SyncConflictReport(status: .conflicted, local: SyncCandidate(source: .local, fileURL: root.appendingPathComponent("local.json"), data: local, modifiedAt: Date()),
-                                        remoteCandidates: [SyncCandidate(source: .remote, fileURL: url, data: remote, modifiedAt: Date())], conflicts: [], mergedData: nil, requiresUserAction: true)
+        let report = SyncConflictReport(status: .conflicted, local: SyncCandidate(source: .local, fileURL: root.appendingPathComponent("local.json"), data: try repo.syncData(), modifiedAt: Date()),
+                                        remoteCandidates: [SyncCandidate(source: .remote, fileURL: url, data: try FileSyncService.readPayloadIfPresent(at: url)!, modifiedAt: Date())], conflicts: [], mergedData: nil, requiresUserAction: true)
         let beforeResolution = try encode(repo.syncData()), beforeRemote = try Data(contentsOf: url)
         try rejects { _ = try FileSyncService.resolve(repository: repo, report: report, decision: .keepLocal, coordination: failedCoordination) }
         try check(try encode(repo.syncData()) == beforeResolution && Data(contentsOf: url) == beforeRemote, "Failed resolution coordination cannot mutate local or remote data")
@@ -68,8 +68,89 @@ enum SyncSafetyChecks {
         _ = try FileSyncService.resolve(repository: repo, report: report, decision: .keepLocal, coordination: FileSyncService.uncoordinatedFixture)
         try check(FileSyncService.lastConflictReport == nil && FileSyncService.lastSyncStatus == .merged, "Explicit retry resolves once fully durable")
         print("PASSED: no coordination bypass/placeholder, partial sync and resolution failures, preserved candidates and idempotent retry")
+        try await explicitChoices(root)
         try await backgroundSafety(root)
         try await performanceSamples(root)
+    }
+
+    private static func explicitChoices(_ root: URL) async throws {
+        let directory = root.appendingPathComponent("decisions")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(FileSyncService.fileName)
+        let localURL = directory.appendingPathComponent("local.json")
+        let repo = try FileLocalRepository(fileURL: localURL)
+        let account = AccountConfiguration(displayName: "local", providerKind: .pipio,
+            siteOrigin: URL(string: "https://a.invalid")!, credentialReference: "device-only",
+            updatedAt: Date(timeIntervalSince1970: 200))
+        try repo.upsertAccount(account)
+        try repo.updateSettings(RelaySettings(iCloudFileSyncEnabled: true))
+        let current = try repo.syncData()
+        var other = account
+        other.displayName = "remote"
+        other.updatedAt = Date(timeIntervalSince1970: 100)
+        let payload = RelaySyncData(accounts: [other], snapshots: [], dailyUsage: [], settings: RelaySettings())
+        try encode(RelaySyncDataSafety.sanitized(payload)).write(to: url)
+        let worker = SyncFileWorker()
+        let prepared = try await worker.prepare(local: current, directory: directory, coordination: FileSyncService.uncoordinatedFixture)
+        let local = SyncCandidate(source: .local, fileURL: localURL, data: current, modifiedAt: Date())
+        let copyURL = directory.appendingPathComponent("copy.json")
+        let copy = SyncCandidate(source: .conflictCopy(copyURL), fileURL: copyURL, data: payload, modifiedAt: .distantPast)
+        let candidates = prepared.candidates + [copy]
+        let report = SyncConflictService().inspect(local: local, remoteCandidates: candidates).report!
+        let two = SyncFileWorker.Prepared(data: prepared.data, candidates: candidates, signatures: prepared.signatures,
+                                         conflict: report, diagnostics: prepared.diagnostics)
+        for (choice, name) in [(SyncConflictDecision.keepLocal, "local"), (.keepRemote, "remote"), (.acceptMerged, "local")] {
+            let selected = try await worker.resolve(report: report, decision: choice, current: current, prepared: two)
+            try check(selected.accounts.first?.displayName == name && selected.settings.iCloudFileSyncEnabled,
+                      "Explicit candidate is distinct from the automatic merge and preserves device opt-in")
+        }
+        let deleted = RelaySyncData(accounts: [], snapshots: [], dailyUsage: [], settings: current.settings,
+                                     deletedAccountIDs: [account.id: Date()])
+        do {
+            _ = try await worker.resolve(report: report, decision: .keepRemote, current: deleted, prepared: two)
+            throw SyncSafetyFailure(description: "A stale report overwrote a later local deletion")
+        } catch FileSyncError.dataChanged {}
+
+        // Exercise actual file coordination hooks and persistence, without creating OS-level iCloud versions.
+        let single = SyncConflictReport(status: .conflicted, local: local, remoteCandidates: prepared.candidates,
+                                        conflicts: [], mergedData: nil, requiresUserAction: true)
+        let originalBytes = try Data(contentsOf: url)
+        do {
+            try await FileSyncService.resolveAsync(repository: repo, report: single, decision: .keepRemote,
+                coordination: FileSyncService.uncoordinatedFixture, write: { _, _ in throw CocoaError(.fileWriteOutOfSpace) })
+            throw SyncSafetyFailure(description: "A partial decision was reported as successful")
+        } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {}
+        let afterCommit = try repo.syncData()
+        try check(try afterCommit.accounts.first?.displayName == "remote" && !single.matchesLocal(afterCommit) &&
+                  FileSyncService.lastSyncStatus == .failed && Data(contentsOf: url) == originalBytes,
+                  "A failed cloud write retains the local selection but invalidates the old baseline")
+        do {
+            try await FileSyncService.resolveAsync(repository: repo, report: single, decision: .keepLocal,
+                                                   coordination: FileSyncService.uncoordinatedFixture)
+            throw SyncSafetyFailure(description: "Old decision replayed after partial write")
+        } catch FileSyncError.dataChanged {}
+        let refreshed = SyncConflictReport(status: .conflicted, local: SyncCandidate(source: .local, fileURL: localURL,
+            data: afterCommit, modifiedAt: Date()), remoteCandidates: prepared.candidates, conflicts: [], mergedData: nil,
+            requiresUserAction: true)
+        try await FileSyncService.resolveAsync(repository: repo, report: refreshed, decision: .keepRemote,
+                                               coordination: FileSyncService.uncoordinatedFixture)
+        let reopened = try FileLocalRepository(fileURL: localURL)
+        let stored = try reopened.account(id: account.id)
+        let persisted = try FileSyncService.readPayloadIfPresent(at: url)!
+        try check(try stored?.displayName == "remote" && stored?.credentialReference == "device-only" && reopened.settings().iCloudFileSyncEnabled,
+                  "Local commit takes the selected older version and retains local references and sync switch")
+        try check(persisted.accounts.first?.displayName == "remote" && !persisted.settings.iCloudFileSyncEnabled && RelaySyncDataSafety.isSafe(persisted),
+                  "Cloud write takes the same version without the private mapping or local opt-in")
+        let memory = InMemoryLocalRepository()
+        try memory.upsertAccount(account)
+        try memory.updateSettings(current.settings)
+        let syncReport = SyncConflictReport(status: .conflicted, local: SyncCandidate(source: .local, fileURL: localURL,
+            data: try memory.syncData(), modifiedAt: Date()), remoteCandidates: [SyncCandidate(source: .remote,
+            fileURL: url, data: persisted, modifiedAt: Date())], conflicts: [], mergedData: nil, requiresUserAction: true)
+        _ = try FileSyncService.resolve(repository: memory, report: syncReport, decision: .keepRemote,
+                                        coordination: FileSyncService.uncoordinatedFixture)
+        try check(try memory.account(id: account.id)?.displayName == "remote", "Synchronous resolver also replaces rather than remerges")
+        print("PASSED: explicit sync choices, changed baseline, partial write and fresh decision, file round trip, device-only references and opt-in")
     }
 
     private static func backgroundSafety(_ root: URL) async throws {

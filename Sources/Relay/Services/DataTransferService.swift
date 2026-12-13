@@ -152,9 +152,9 @@ public enum DataTransferService {
                   account.sortOrder >= 0, account.sortOrder <= 1_000_000,
                   account.createdAt.timeIntervalSince1970.isFinite,
                   account.updatedAt.timeIntervalSince1970.isFinite,
-                  account.lowBalanceThreshold.map({ validMoney($0) }) ?? true,
-                  account.manualUSDToCNY.map({ validMoney($0) && $0 > 0 }) ?? true,
-                  account.monthlyBudget.map({ validMoney($0.amount) && $0.amount > 0 }) ?? true,
+                  account.lowBalanceThreshold.map({ MoneyValue.isValidAmount($0) }) ?? true,
+                  account.manualUSDToCNY.map({ MoneyValue.isValidAmount($0) && $0 > 0 }) ?? true,
+                  account.monthlyBudget.map({ MoneyValue.isValidAmount($0.amount) && $0.amount > 0 }) ?? true,
                   account.groupName.map({ $0.count <= 40 && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true
             else { throw DataTransferError.invalidAccounts }
         }
@@ -163,7 +163,7 @@ public enum DataTransferService {
     private static func validateSettings(_ settings: RelaySettings) throws {
         guard settings.schemaVersion == RelaySettings.currentSchemaVersion else { throw DataTransferError.unsupportedVersion }
         guard settings.refreshIntervalSeconds >= 60, settings.refreshIntervalSeconds <= 86_400,
-              validMoney(settings.defaultLowBalanceThreshold) else { throw DataTransferError.invalidSettings }
+              MoneyValue.isValidAmount(settings.defaultLowBalanceThreshold) else { throw DataTransferError.invalidSettings }
     }
 
     private static func validateBackup(_ data: RelaySyncData) throws {
@@ -179,17 +179,16 @@ public enum DataTransferService {
         for record in data.dailyUsage {
             guard ids.contains(record.accountID), record.day.timeIntervalSince1970.isFinite,
                   record.updatedAt.timeIntervalSince1970.isFinite,
-                  record.spend.map({ validMoney($0.amount) }) ?? true else { throw DataTransferError.invalidUsage }
+                  record.spend.map({ MoneyValue.isValidAmount($0.amount) }) ?? true else { throw DataTransferError.invalidUsage }
         }
         for snapshot in data.snapshots {
             guard ids.contains(snapshot.accountID), snapshot.rate.accountID == snapshot.accountID,
                   snapshot.fetchedAt.timeIntervalSince1970.isFinite,
-                  [snapshot.balance, snapshot.todaySpend, snapshot.monthSpend].compactMap({ $0 }).allSatisfy({ validMoney($0.amount) })
+                  [snapshot.balance, snapshot.todaySpend, snapshot.monthSpend].compactMap({ $0 }).allSatisfy({ MoneyValue.isValidAmount($0.amount) })
             else { throw DataTransferError.invalidUsage }
         }
     }
 
-    private static func validMoney(_ value: Decimal) -> Bool { !value.isNaN && value >= 0 && value <= Decimal(1_000_000_000_000) }
     private static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

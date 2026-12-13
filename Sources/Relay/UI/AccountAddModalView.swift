@@ -47,12 +47,12 @@ public struct AccountAddModalView: View {
         VStack(spacing: 0) {
             RelayPageHeader(title: "添加账户", onBack: cancelForm)
 
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 10) {
                         labeledField("账户名称", text: $accountName, placeholder: "例如：个人、工作")
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("供应商").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                            Text("供应商").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
                             Picker("供应商", selection: $selectedProvider) {
                                 ForEach(ProviderKind.supportedCases, id: \.self) { provider in
                                     Text(provider.displayName).tag(provider)
@@ -81,30 +81,17 @@ public struct AccountAddModalView: View {
                     Divider().opacity(0.4)
                     AccountPreferencesFields(monthlyBudget: $monthlyBudget, budgetCurrency: $budgetCurrency,
                                              groupName: $groupName, isPinned: $isPinned, provider: selectedProvider)
-
-                    if let statusMessage {
-                        Label(statusMessage, systemImage: "checkmark.seal.fill")
-                            .font(.system(size: 11))
-                            .foregroundColor(.green)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.green.opacity(0.1))
-                            .cornerRadius(8)
-                    }
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11))
-                            .foregroundColor(.red)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.red.opacity(0.1))
-                            .cornerRadius(8)
-                    }
                 }
                 .padding(.horizontal, 14).padding(.bottom, 10)
             }
-
             .disabled(isSaving || isTesting)
+            .onChange(of: formValues) { _, _ in
+                // A connection result describes only the inputs that were tested.
+                statusMessage = nil
+                errorMessage = nil
+            }
+
+            RelayFormFeedback(error: errorMessage, success: statusMessage)
 
             RelayPageFooter {
                 Button(action: testConnection) {
@@ -123,8 +110,8 @@ public struct AccountAddModalView: View {
                     .keyboardShortcut(.cancelAction)
 
                 Button("保存", action: saveAccount)
-                    .buttonStyle(RelayPrimaryCapsuleButtonStyle(isLoading: isSaving))
-                    .disabled(isTesting || isSaving || accountName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(RelayCapsuleButtonStyle(.primary, isLoading: isSaving))
+                    .disabled(isTesting || isSaving)
             }
         }
         .frame(width: RelayVisualStyle.formPanelWidth, height: RelayVisualStyle.formPanelHeight)
@@ -146,18 +133,18 @@ public struct AccountAddModalView: View {
                 labeledField("User ID（数字）", text: $pipioUserId, placeholder: "10283").frame(width: 104)
             }
             Text("填写站点地址即可，无需添加接口路径。")
-                .font(.system(size: 10))
+                .font(.caption2)
                 .foregroundColor(.secondary)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Pipio 管理 Token（仅本机保存）")
-                    .font(.system(size: 12, weight: .medium))
+                Text("Pipio 管理 Token")
+                    .font(RelayVisualStyle.fieldLabelFont)
                     .foregroundColor(.secondary)
                 SecureField("sk-••••••••••••••••", text: $pipioToken)
-                    .relayFormField()
-                Text("凭据仅保存在此 Mac，不参与同步或导出。")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary.opacity(0.8))
+                    .relayFormField().accessibilityLabel("Pipio 管理 Token")
+                Text("凭据仅保存在这台 Mac 上，不同步或导出。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -166,11 +153,11 @@ public struct AccountAddModalView: View {
         VStack(alignment: .leading, spacing: 12) {
             labeledField("网关地址（本机 HTTP 或远端 HTTPS）", text: $workbuddyBaseURL, placeholder: "http://localhost:7863")
             VStack(alignment: .leading, spacing: 4) {
-                Text("网关 API Key（仅本机保存）").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                SecureField("Bearer API Key", text: $workbuddyApiKey).relayFormField()
+                Text("网关 API Key（仅本机保存）").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
+                SecureField("Bearer API Key", text: $workbuddyApiKey).relayFormField().accessibilityLabel("网关 API Key")
             }
             Text("从 /status 读取内部账号积分；管理操作需要网关启用 admin.enabled。")
-                .font(.system(size: 10)).foregroundStyle(.secondary)
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 
@@ -178,34 +165,34 @@ public struct AccountAddModalView: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("DeepSeek API Base URL")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(RelayVisualStyle.fieldLabelFont)
                     .foregroundColor(.secondary)
                 TextField("https://api.deepseek.com", text: $deepseekBaseURL)
                     .relayFormField()
                     .disabled(true)
-                Text("余额使用官方接口返回的真实人民币，不套用 Pipio 汇率")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary.opacity(0.8))
+                Text("余额由 DeepSeek 官方接口提供。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("DeepSeek API Key（仅本机保存）")
-                    .font(.system(size: 12, weight: .medium))
+                Text("DeepSeek API Key")
+                    .font(RelayVisualStyle.fieldLabelFont)
                     .foregroundColor(.secondary)
                 SecureField("sk-••••••••••••••••", text: $deepseekApiKey)
-                    .relayFormField()
-                Text("凭据仅保存在此 Mac，不参与同步或导出。")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary.opacity(0.8))
+                    .relayFormField().accessibilityLabel("DeepSeek API Key")
+                Text("凭据仅保存在这台 Mac 上，不同步或导出。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("DeepSeek 平台 userToken（可选）")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(RelayVisualStyle.fieldLabelFont)
                     .foregroundColor(.secondary)
                 SecureField("填写后获取历史用量和消费", text: $deepseekUserToken)
-                    .relayFormField()
-                Text("不填写只获取余额；填写后首次回填最近 7 天。仅使用你手动输入的 token，不读取浏览器 Cookie；平台历史接口是内部接口，可能失效。")
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary.opacity(0.8))
+                    .relayFormField().accessibilityLabel("DeepSeek 平台 userToken，可选")
+                Text("留空仅查余额。填写后首次回填近 7 天；平台内部接口可能失效。Relay 不读取浏览器 Cookie。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -213,10 +200,10 @@ public struct AccountAddModalView: View {
     private func labeledField(_ title: String, text: Binding<String>, placeholder: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
+                .font(RelayVisualStyle.fieldLabelFont)
                 .foregroundColor(.secondary)
             TextField(placeholder, text: text)
-                .relayFormField()
+                .relayFormField().accessibilityLabel(title)
         }
     }
 
@@ -251,7 +238,6 @@ public struct AccountAddModalView: View {
             providerKind: selectedProvider,
             baseURL: baseURL,
             credential: credential,
-            lowBalanceThreshold: selectedProvider == .workbuddy2api ? nil : Decimal(20),
             monthlyBudget: parsedBudget,
             groupName: AccountOrganizationService.normalizedGroup(groupName),
             isPinned: isPinned

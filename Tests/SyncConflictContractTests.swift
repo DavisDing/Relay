@@ -127,14 +127,14 @@ struct SyncConflictContractTests {
         try encoder.encode(remoteData).write(to: primaryURL)
         try encoder.encode(conflictData).write(to: conflictURL)
 
-        let local = SyncCandidate(source: .local, fileURL: directory.appendingPathComponent("local.json"), data: localData, modifiedAt: Date(timeIntervalSince1970: 10))
-        let primary = SyncCandidate(source: .remote, fileURL: primaryURL, data: remoteData, modifiedAt: Date(timeIntervalSince1970: 20))
-        let conflict = SyncCandidate(source: .conflictCopy(conflictURL), fileURL: conflictURL, data: conflictData, modifiedAt: Date(timeIntervalSince1970: 30))
+        let repository = InMemoryLocalRepository()
+        try repository.mergeSyncData(localData)
+        let local = SyncCandidate(source: .local, fileURL: directory.appendingPathComponent("local.json"), data: try repository.syncData(), modifiedAt: Date(timeIntervalSince1970: 10))
+        let primary = SyncCandidate(source: .remote, fileURL: primaryURL, data: try FileSyncService.readPayloadIfPresent(at: primaryURL)!, modifiedAt: Date(timeIntervalSince1970: 20))
+        let conflict = SyncCandidate(source: .conflictCopy(conflictURL), fileURL: conflictURL, data: try FileSyncService.readPayloadIfPresent(at: conflictURL)!, modifiedAt: Date(timeIntervalSince1970: 30))
         let state = SyncConflictService().inspect(local: local, remoteCandidates: [primary, conflict])
         guard let report = state.report else { throw ContractTestFailure.failed("expected a report for explicit resolution") }
 
-        let repository = InMemoryLocalRepository()
-        try repository.mergeSyncData(localData)
         let result = try FileSyncService.resolve(repository: repository, report: report, decision: .keepLocal, coordination: FileSyncService.uncoordinatedFixture)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
