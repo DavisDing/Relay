@@ -28,10 +28,6 @@ public actor RateService {
         pendingRetries.remove(rate.accountID)
     }
 
-    public func cachedRate(accountID: UUID) -> AccountRate? {
-        cachedRates[accountID]
-    }
-
     public func resolve(
         account: AccountConfiguration,
         credential: ProviderCredential,

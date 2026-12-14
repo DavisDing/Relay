@@ -25,7 +25,7 @@ for ((attempt = 1; attempt <= max_attempts; attempt++)); do
     # A failed create can leave a partial file; each retry gets a fresh path.
     image="$work/attempt-$attempt.dmg"
     if LC_ALL=C hdiutil create -volname "$volume_name" -srcfolder "$source_dir" \
-        -format UDZO "$image" > "$work/create.log" 2>&1; then
+        -format ULMO "$image" > "$work/create.log" 2>&1; then
         cat "$work/create.log"
         mv -n "$image" "$output_path"
         if [[ -e "$image" ]]; then

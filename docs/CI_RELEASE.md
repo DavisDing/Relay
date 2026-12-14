@@ -22,7 +22,7 @@
 
 如果同一个版本的 Release 已存在，发布 job 会幂等退出，不会覆盖已有附件。需要重发时应增加提交或推送新的显式版本标签。
 
-构建产物是 ad-hoc 签名的 `Relay.app` zip 包。当前设计没有 Developer ID 证书或公证流程；这与项目的 GitHub Releases 首期发布决策一致。用户首次打开时可能需要在 macOS 的“隐私与安全性”中手动允许。
+ZIP 和 DMG 包含同一份 ad-hoc 签名的 `Relay.app`。当前设计没有 Developer ID 证书或公证流程；这与项目的 GitHub Releases 首期发布决策一致。用户首次打开时可能需要在 macOS 的“隐私与安全性”中手动允许。
 
 CI 构建使用 GitHub Actions 的 `xcode-27` arm64 runner，因为 `Package.swift` 的最低 macOS 部署目标为 27.0；`macos-26` 的 SDK 无法满足该目标。
 
@@ -30,7 +30,7 @@ CI 构建使用 GitHub Actions 的 `xcode-27` arm64 runner，因为 `Package.swi
 
 正式图标位于 `Resources/AppIcon.icns`；`Resources/AppIcon.png` 是 1024×1024 透明底母图，不随应用分发。`scripts/package-app.sh` 检查 ICNS 格式，将图标复制到 `Relay.app/Contents/Resources/AppIcon.icns`，并写入 `CFBundleIconFile=AppIcon.icns`，随后对完整应用包签名。应用图标不替换菜单栏按钮或页面内的功能图标。
 
-DMG 文件本身复用同一图标。`scripts/set-dmg-icon.swift` 通过 `hdiutil udifrez` 将 `icns`（ID `-16455`）嵌入 UDIF 文件内容，随后读回比对图标并确认既有磁盘资源未改变；不依赖文件扩展属性或本机 Finder 资源分叉。嵌入失败会停止打包，最终 ZIP/DMG 校验值在图标嵌入完成后生成。已发布的旧 DMG 不会因此自动改变。
+DMG 文件本身使用同一正式图标的精简副本。`scripts/set-dmg-icon.swift` 用 `iconutil` 保留 16、32、128、256 pt 的 1×/2× 图像（最高 512 像素），再通过 `hdiutil udifrez` 将 `icns`（ID `-16455`）嵌入 UDIF 文件内容。脚本读回比对精简副本并确认既有磁盘资源未改变，不依赖文件扩展属性或本机 Finder 资源分叉。应用内仍为完整 ICNS。嵌入失败会停止打包，最终 ZIP/DMG 校验值在图标嵌入完成后生成。已发布的旧 DMG 不会因此自动改变。
 
 `scripts/test-dmg-icon.sh` 创建临时 DMG，按文件字节复制模拟发布下载，确认图标仍匹配、映像校验通过，非法图标输入被拒绝且映像未改变；CI 在打包前运行。本项不代替 Finder 的实际显示验收。现有 hdiutil 路线沿用打包工具；macOS 27 提示其已弃用，但当前系统仍提供这些命令。
 
@@ -44,7 +44,9 @@ DMG 文件本身复用同一图标。`scripts/set-dmg-icon.swift` 通过 `hdiuti
 scripts/package-app.sh
 ```
 
-默认产物写入 `.build/package/`，不会污染源码目录。该脚本要求 macOS 的 Swift、`codesign` 和 `ditto` 工具。
+默认产物写入 `.build/package/`。需要 Swift 和 macOS 的 `strip`、`lipo`、`codesign`、`ditto`、`hdiutil`、`iconutil` 工具。
+
+只构建 `arm64`，发现其他架构或通用二进制时停止打包。默认 Release 使用 `-Osize`，在签名前仅剥离打包副本的调试和本地符号，保留 SwiftPM 构建目录中的原始可执行文件和 dSYM。`SWIFT_CONFIGURATION=debug` 不执行这两项优化。脚本验证签名后生成 ZIP 和 ULMO（LZMA）DMG，并输出可执行文件、ZIP 和 DMG 的字节数；比较体积时使用同一种产物。
 
 Release 附件命名示例：
 

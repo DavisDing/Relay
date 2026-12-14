@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Lightweight executable self-check used in environments without XCTest/Xcode.
@@ -30,3 +31,4 @@ public enum BusinessLogicSelfCheck {
         precondition(total.excludedAccountIDs.contains(usdID))
     }
 }
+#endif

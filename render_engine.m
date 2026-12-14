@@ -68,9 +68,9 @@ void fillPathWithRadialGradient(CGContextRef ctx, CGPathRef path, CGPoint startC
 }
 
 // -------------------------------------------------------------
-// OPTION A: The Relay Convergence Nexus (Recommended Primary)
+// The Relay Convergence Nexus
 // -------------------------------------------------------------
-CGImageRef renderOptionA(void) {
+CGImageRef renderAppIcon(void) {
     size_t W = 1024;
     size_t H = 1024;
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -292,257 +292,6 @@ CGImageRef renderOptionA(void) {
 }
 
 // -------------------------------------------------------------
-// OPTION B: The Quad-Bridge Cross Relay (Enterprise Switchboard)
-// -------------------------------------------------------------
-CGImageRef renderOptionB(void) {
-    size_t W = 1024;
-    size_t H = 1024;
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(NULL, W, H, 8, W * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-    CGContextSetAllowsAntialiasing(ctx, YES);
-    CGContextSetShouldAntialias(ctx, YES);
-
-    CGPoint center = CGPointMake(512, 512);
-
-    // 1. Ambient Glow
-    drawRadialGlow(ctx, center, 0, 460, 0.22, 0.74, 0.97, 0.16);
-
-    // 2. Diagonal Telemetry Ring
-    CGContextSaveGState(ctx);
-    CGContextSetLineWidth(ctx, 18);
-    CGFloat dashB[] = { 24, 32 };
-    CGContextSetLineDash(ctx, 0, dashB, 2);
-    CGContextSetRGBStrokeColor(ctx, 0.12, 0.18, 0.32, 0.6);
-    CGContextStrokeEllipseInRect(ctx, CGRectMake(center.x - 340, center.y - 340, 680, 680));
-    CGContextRestoreGState(ctx);
-
-    // 3. 4 Orthogonal Beams (Cross)
-    CGContextSaveGState(ctx);
-    CGContextSetShadowWithColor(ctx, CGSizeMake(0, -14), 22, [[NSColor colorWithCalibratedRed:0.02 green:0.04 blue:0.12 alpha:0.65] CGColor]);
-
-    // Vertical beam
-    CGRect vertRect = CGRectMake(512 - 50, 160, 100, 704);
-    NSBezierPath *vertPath = [NSBezierPath bezierPathWithRoundedRect:NSRectFromCGRect(vertRect) xRadius:30 yRadius:30];
-    CGPathRef vPath = [vertPath CGPath];
-    CGFloat vColors[] = {
-        0.22, 0.74, 0.97, 1.0,
-        0.08, 0.35, 0.85, 1.0,
-        0.04, 0.10, 0.25, 1.0,
-        0.08, 0.35, 0.85, 1.0,
-        0.22, 0.74, 0.97, 1.0
-    };
-    CGFloat vLocs[] = { 0.0, 0.25, 0.5, 0.75, 1.0 };
-    fillPathWithLinearGradient(ctx, vPath, CGPointMake(512, 160), CGPointMake(512, 864), vColors, vLocs, 5);
-
-    // Horizontal beam
-    CGRect horizRect = CGRectMake(160, 512 - 50, 704, 100);
-    NSBezierPath *horizPath = [NSBezierPath bezierPathWithRoundedRect:NSRectFromCGRect(horizRect) xRadius:30 yRadius:30];
-    CGPathRef hPath = [horizPath CGPath];
-    CGFloat hColors[] = {
-        0.06, 0.75, 0.85, 1.0,
-        0.12, 0.40, 0.90, 1.0,
-        0.04, 0.10, 0.25, 1.0,
-        0.12, 0.40, 0.90, 1.0,
-        0.06, 0.75, 0.85, 1.0
-    };
-    CGFloat hLocs[] = { 0.0, 0.25, 0.5, 0.75, 1.0 };
-    fillPathWithLinearGradient(ctx, hPath, CGPointMake(160, 512), CGPointMake(864, 512), hColors, hLocs, 5);
-
-    CGContextRestoreGState(ctx);
-
-    // 4. End Terminal Nodes (N, S, E, W)
-    CGPoint endPoints[] = {
-        CGPointMake(512, 180), CGPointMake(512, 844),
-        CGPointMake(180, 512), CGPointMake(844, 512)
-    };
-    for (int i = 0; i < 4; i++) {
-        CGPoint ep = endPoints[i];
-        CGContextSaveGState(ctx);
-        CGContextSetShadowWithColor(ctx, CGSizeMake(0, -10), 16, [[NSColor colorWithCalibratedRed:0.02 green:0.04 blue:0.12 alpha:0.6] CGColor]);
-
-        CGContextSetRGBFillColor(ctx, 0.06, 0.10, 0.22, 1.0);
-        CGContextFillEllipseInRect(ctx, CGRectMake(ep.x - 52, ep.y - 52, 104, 104));
-
-        CGContextSetLineWidth(ctx, 8);
-        CGContextSetRGBStrokeColor(ctx, 0.22, 0.74, 0.97, 0.9);
-        CGContextStrokeEllipseInRect(ctx, CGRectMake(ep.x - 52, ep.y - 52, 104, 104));
-
-        CGContextSetRGBFillColor(ctx, 0.88, 0.96, 1.0, 1.0);
-        CGContextFillEllipseInRect(ctx, CGRectMake(ep.x - 22, ep.y - 22, 44, 44));
-
-        CGContextSetRGBFillColor(ctx, 0.05, 0.40, 0.85, 1.0);
-        CGContextFillEllipseInRect(ctx, CGRectMake(ep.x - 12, ep.y - 12, 24, 24));
-        CGContextRestoreGState(ctx);
-    }
-
-    // 5. Interlocking Center Hub
-    CGContextSaveGState(ctx);
-    CGContextSetShadowWithColor(ctx, CGSizeMake(0, -20), 30, [[NSColor colorWithCalibratedRed:0.01 green:0.03 blue:0.10 alpha:0.75] CGColor]);
-
-    CGRect hubOuter = CGRectMake(center.x - 220, center.y - 220, 440, 440);
-    CGMutablePathRef hubP = CGPathCreateMutable();
-    CGPathAddEllipseInRect(hubP, NULL, hubOuter);
-    CGFloat hbColors[] = {
-        0.18, 0.24, 0.42, 1.0,
-        0.06, 0.09, 0.20, 1.0,
-        0.02, 0.04, 0.10, 1.0
-    };
-    CGFloat hbLocs[] = { 0.0, 0.5, 1.0 };
-    fillPathWithRadialGradient(ctx, hubP, CGPointMake(center.x - 50, center.y - 50), 10, center, 220, hbColors, hbLocs, 3);
-
-    CGContextSetShadowWithColor(ctx, CGSizeZero, 0, NULL);
-    CGContextSetLineWidth(ctx, 6);
-    CGContextSetRGBStrokeColor(ctx, 0.75, 0.90, 1.0, 0.6);
-    CGContextStrokeEllipseInRect(ctx, hubOuter);
-
-    // Concentric Dashed Switch Track
-    CGContextSetLineWidth(ctx, 16);
-    CGFloat dashTrack[] = { 60, 30 };
-    CGContextSetLineDash(ctx, 0, dashTrack, 2);
-    CGContextSetRGBStrokeColor(ctx, 0.22, 0.74, 0.97, 0.8);
-    CGContextStrokeEllipseInRect(ctx, CGRectMake(center.x - 176, center.y - 176, 352, 352));
-
-    // Deep well
-    CGContextSetLineDash(ctx, 0, NULL, 0);
-    CGContextSetRGBFillColor(ctx, 0.03, 0.06, 0.14, 1.0);
-    CGContextFillEllipseInRect(ctx, CGRectMake(center.x - 136, center.y - 136, 272, 272));
-
-    // Core Prism
-    CGRect coreR = CGRectMake(center.x - 96, center.y - 96, 192, 192);
-    CGMutablePathRef coreP = CGPathCreateMutable();
-    CGPathAddEllipseInRect(coreP, NULL, coreR);
-    CGFloat coreColors[] = {
-        1.0, 1.0, 1.0, 1.0,
-        0.45, 0.85, 1.0, 1.0,
-        0.05, 0.45, 0.90, 1.0,
-        0.02, 0.10, 0.30, 1.0
-    };
-    CGFloat coreLocs[] = { 0.0, 0.3, 0.7, 1.0 };
-    fillPathWithRadialGradient(ctx, coreP, CGPointMake(center.x - 20, center.y - 20), 5, center, 96, coreColors, coreLocs, 4);
-
-    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
-    CGContextFillEllipseInRect(ctx, CGRectMake(center.x - 44, center.y - 44, 88, 88));
-
-    CGContextSetRGBFillColor(ctx, 0.05, 0.40, 0.85, 1.0);
-    CGContextFillEllipseInRect(ctx, CGRectMake(center.x - 24, center.y - 24, 48, 48));
-
-    CGPathRelease(coreP);
-    CGPathRelease(hubP);
-    CGContextRestoreGState(ctx);
-
-    CGImageRef finalImg = CGBitmapContextCreateImage(ctx);
-    CGContextRelease(ctx);
-    CGColorSpaceRelease(cs);
-    return finalImg;
-}
-
-// -------------------------------------------------------------
-// OPTION C: The Kinetic R-Relay (Orbital Data Spine)
-// -------------------------------------------------------------
-CGImageRef renderOptionC(void) {
-    size_t W = 1024;
-    size_t H = 1024;
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(NULL, W, H, 8, W * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-    CGContextSetAllowsAntialiasing(ctx, YES);
-    CGContextSetShouldAntialias(ctx, YES);
-
-    CGPoint center = CGPointMake(512, 512);
-
-    // 1. Ambient Glow
-    drawRadialGlow(ctx, center, 0, 460, 0.22, 0.74, 0.97, 0.16);
-
-    // 2. Halo ring
-    CGContextSaveGState(ctx);
-    CGContextSetLineWidth(ctx, 10);
-    CGFloat dashC[] = { 16, 24 };
-    CGContextSetLineDash(ctx, 0, dashC, 2);
-    CGContextSetRGBStrokeColor(ctx, 0.15, 0.22, 0.38, 0.45);
-    CGContextStrokeEllipseInRect(ctx, CGRectMake(center.x - 340, center.y - 340, 680, 680));
-    CGContextRestoreGState(ctx);
-
-    // 3. Shadowed structure
-    CGContextSaveGState(ctx);
-    CGContextSetShadowWithColor(ctx, CGSizeMake(0, -18), 24, [[NSColor colorWithCalibratedRed:0.01 green:0.03 blue:0.10 alpha:0.65] CGColor]);
-
-    // Vertical Mast
-    CGRect mastRect = CGRectMake(300, 180, 110, 664);
-    NSBezierPath *mastB = [NSBezierPath bezierPathWithRoundedRect:NSRectFromCGRect(mastRect) xRadius:55 yRadius:55];
-    CGPathRef mastPath = [mastB CGPath];
-    CGFloat mastColors[] = {
-        0.88, 0.96, 1.00, 1.0,
-        0.22, 0.74, 0.97, 1.0,
-        0.10, 0.35, 0.85, 1.0,
-        0.04, 0.08, 0.20, 1.0
-    };
-    CGFloat mastLocs[] = { 0.0, 0.25, 0.70, 1.0 };
-    fillPathWithLinearGradient(ctx, mastPath, CGPointMake(355, 180), CGPointMake(355, 844), mastColors, mastLocs, 4);
-
-    // Mast node terminals
-    CGContextSetShadowWithColor(ctx, CGSizeZero, 0, NULL);
-    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.95);
-    CGContextFillEllipseInRect(ctx, CGRectMake(355 - 30, 235 - 30, 60, 60));
-    CGContextSetRGBFillColor(ctx, 0.22, 0.74, 0.97, 1.0);
-    CGContextFillEllipseInRect(ctx, CGRectMake(355 - 24, 789 - 24, 48, 48));
-
-    // Upper Arch (Arch of R)
-    CGMutablePathRef archPath = CGPathCreateMutable();
-    CGPathMoveToPoint(archPath, NULL, 380, 200);
-    CGPathAddCurveToPoint(archPath, NULL, 580, 200, 720, 250, 720, 400);
-    CGPathAddCurveToPoint(archPath, NULL, 720, 540, 580, 590, 410, 590);
-    CGPathAddLineToPoint(archPath, NULL, 410, 470);
-    CGPathAddCurveToPoint(archPath, NULL, 520, 470, 600, 440, 600, 395);
-    CGPathAddCurveToPoint(archPath, NULL, 600, 340, 500, 310, 380, 310);
-    CGPathCloseSubpath(archPath);
-
-    CGFloat archColors[] = {
-        0.40, 0.90, 0.98, 1.0,
-        0.08, 0.65, 0.92, 1.0,
-        0.12, 0.25, 0.70, 1.0,
-        0.04, 0.08, 0.20, 1.0
-    };
-    CGFloat archLocs[] = { 0.0, 0.4, 0.8, 1.0 };
-    fillPathWithLinearGradient(ctx, archPath, CGPointMake(380, 200), CGPointMake(720, 590), archColors, archLocs, 4);
-
-    // Diagonal Conduit (Leg of R)
-    CGMutablePathRef legPath = CGPathCreateMutable();
-    CGPathMoveToPoint(legPath, NULL, 440, 520);
-    CGPathAddLineToPoint(legPath, NULL, 690, 810);
-    CGPathAddCurveToPoint(legPath, NULL, 715, 840, 755, 840, 780, 815);
-    CGPathAddCurveToPoint(legPath, NULL, 805, 790, 805, 750, 775, 720);
-    CGPathAddLineToPoint(legPath, NULL, 535, 450);
-    CGPathCloseSubpath(legPath);
-
-    CGFloat legColors[] = {
-        0.08, 0.65, 0.92, 1.0,
-        0.15, 0.38, 0.95, 1.0,
-        0.02, 0.45, 0.85, 1.0
-    };
-    CGFloat legLocs[] = { 0.0, 0.5, 1.0 };
-    fillPathWithLinearGradient(ctx, legPath, CGPointMake(440, 520), CGPointMake(780, 815), legColors, legLocs, 3);
-
-    // Center focal tracking hub
-    CGContextSetRGBFillColor(ctx, 0.05, 0.10, 0.25, 1.0);
-    CGContextFillEllipseInRect(ctx, CGRectMake(550 - 44, 400 - 44, 88, 88));
-
-    CGContextSetLineWidth(ctx, 8);
-    CGContextSetRGBStrokeColor(ctx, 0.22, 0.74, 0.97, 1.0);
-    CGContextStrokeEllipseInRect(ctx, CGRectMake(550 - 44, 400 - 44, 88, 88));
-
-    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
-    CGContextFillEllipseInRect(ctx, CGRectMake(550 - 20, 400 - 20, 40, 40));
-
-    CGPathRelease(legPath);
-    CGPathRelease(archPath);
-    CGContextRestoreGState(ctx);
-
-    CGImageRef finalImg = CGBitmapContextCreateImage(ctx);
-    CGContextRelease(ctx);
-    CGColorSpaceRelease(cs);
-    return finalImg;
-}
-
-// -------------------------------------------------------------
 // Helper to render preview with background (Light or Dark)
 // -------------------------------------------------------------
 CGImageRef renderOnBackground(CGImageRef icon, size_t size, BOOL isDark) {
@@ -571,30 +320,29 @@ int main(void) {
     @autoreleasepool {
         NSLog(@"Starting high-fidelity rendering pipeline...");
 
-        // 1. Render Option A (Recommended Primary)
-        CGImageRef imgA = renderOptionA();
-        saveCGImageToPNG(imgA, @"assets/icons/Relay-AppIcon-1024.png");
+        CGImageRef icon = renderAppIcon();
+        saveCGImageToPNG(icon, @"assets/icons/Relay-AppIcon-1024.png");
 
-        // 3. Multi-resolution scaled exports for Option A (16, 32, 128, 256, 512)
+        // Multi-resolution exports
         size_t sizes[] = { 16, 32, 128, 256, 512 };
         for (int i = 0; i < 5; i++) {
             size_t s = sizes[i];
-            CGImageRef scaled = createResizedImage(imgA, s, s);
+            CGImageRef scaled = createResizedImage(icon, s, s);
             NSString *p = [NSString stringWithFormat:@"assets/icons/Relay-AppIcon-%zux%zu.png", s, s];
             saveCGImageToPNG(scaled, p);
             CGImageRelease(scaled);
         }
 
-        // 4. Light and Dark Background Previews (For inspection & presentation)
-        CGImageRef lightPrevA = renderOnBackground(imgA, 1024, NO);
-        saveCGImageToPNG(lightPrevA, @"assets/icons/Relay-AppIcon-Preview-Light.png");
-        CGImageRelease(lightPrevA);
+        // Light and dark previews
+        CGImageRef lightPreview = renderOnBackground(icon, 1024, NO);
+        saveCGImageToPNG(lightPreview, @"assets/icons/Relay-AppIcon-Preview-Light.png");
+        CGImageRelease(lightPreview);
 
-        CGImageRef darkPrevA = renderOnBackground(imgA, 1024, YES);
-        saveCGImageToPNG(darkPrevA, @"assets/icons/Relay-AppIcon-Preview-Dark.png");
-        CGImageRelease(darkPrevA);
+        CGImageRef darkPreview = renderOnBackground(icon, 1024, YES);
+        saveCGImageToPNG(darkPreview, @"assets/icons/Relay-AppIcon-Preview-Dark.png");
+        CGImageRelease(darkPreview);
 
-        CGImageRelease(imgA);
+        CGImageRelease(icon);
 
         NSLog(@"All master icons and preview tiers successfully rendered.");
     }

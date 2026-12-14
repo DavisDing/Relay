@@ -68,8 +68,6 @@ public actor FileCredentialStore: CredentialStore {
         values = candidate
     }
 
-    public func storageURL() -> URL { fileURL }
-
     private func loadIfNeeded() throws {
         guard !didLoad else { return }
         // Read directly: fileExists also returns false for some access errors.

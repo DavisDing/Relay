@@ -16,10 +16,7 @@ public struct ModelAnalysisRow: Identifiable, Sendable {
 
 public struct ModelAnalysisResult: Sendable {
     public let rows: [ModelAnalysisRow]
-    public let spendTotals: [Currency: Decimal]
-    public let hasUnknownSpend: Bool
     public let hasMixedCurrencies: Bool
-    public var canShowShare: Bool { !hasUnknownSpend && !hasMixedCurrencies }
 }
 
 public enum ModelAnalysisService {
@@ -63,7 +60,7 @@ public enum ModelAnalysisService {
             } else { unitCost = nil }
             return ModelAnalysisRow(item: item, spendShare: share, costPerMillionTokens: unitCost)
         }
-        return ModelAnalysisResult(rows: rows, spendTotals: totals, hasUnknownSpend: hasUnknown, hasMixedCurrencies: mixed)
+        return ModelAnalysisResult(rows: rows, hasMixedCurrencies: mixed)
     }
 
     private static func validCost(_ value: Decimal?) -> Decimal? {

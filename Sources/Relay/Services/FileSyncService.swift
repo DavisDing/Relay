@@ -156,11 +156,6 @@ public enum FileSyncService {
     }
 
     @MainActor
-    public static func clearSyncDirectory() {
-        UserDefaults.standard.removeObject(forKey: bookmarkDefaultsKey)
-    }
-
-    @MainActor
     public static func configuredDirectoryURL() -> URL? {
         guard let bookmark = UserDefaults.standard.data(forKey: bookmarkDefaultsKey) else { return nil }
         var isStale = false
@@ -177,24 +172,6 @@ public enum FileSyncService {
             UserDefaults.standard.set(refreshed, forKey: bookmarkDefaultsKey)
         }
         return directory
-    }
-
-    @MainActor
-    public static func hasConfiguredDirectory() -> Bool {
-        configuredDirectoryURL() != nil
-    }
-
-    @MainActor
-    public static func importIfAvailable(repository: any LocalRepository) throws {
-        guard let directory = configuredDirectoryURL() else { throw FileSyncError.invalidDirectory }
-        try exchange(repository: repository, directory: directory, writeBack: false)
-    }
-
-    @MainActor
-    public static func exportIfEnabled(repository: any LocalRepository, settings: RelaySettings) throws {
-        guard settings.iCloudFileSyncEnabled else { return }
-        guard let directory = configuredDirectoryURL() else { throw FileSyncError.invalidDirectory }
-        try exchange(repository: repository, directory: directory, writeBack: true)
     }
 
     /// Read, merge and replace under ONE coordination scope. This is also the
@@ -301,12 +278,6 @@ public enum FileSyncService {
     /// Applies an explicit user decision to a pending conflict. Candidate
     /// files are intentionally never deleted; only the primary sync file is
     /// replaced with the selected, credential-free projection.
-    @MainActor
-    public static func resolve(repository: any LocalRepository, report: SyncConflictReport,
-                               decision: SyncConflictDecision) throws -> SyncResolutionResult {
-        try resolve(repository: repository, report: report, decision: decision, coordination: nil)
-    }
-
     @MainActor
     static func resolve(
         repository: any LocalRepository,

@@ -2,7 +2,7 @@
 
 **版本**：v2.1
 **状态**：当前实现设计
-**最近整理**：2026-12-14（macOS 27 Liquid Glass）
+**最近整理**：2026-12-14（macOS 27 Liquid Glass、arm64 发布包精简）
 
 需求与验收见 [REQUIREMENT](REQUIREMENT.md)，长期事实和构建命令见 [AI_CONTEXT](AI_CONTEXT.md)；原始凭据方案见 [SECURITY_DESIGN](SECURITY_DESIGN.md)；该旧记录的删除顺序不代表现状，账户生命周期以本文和 REQUIREMENT 为准。
 
@@ -300,7 +300,9 @@ GitHub REST API 明确返回 403 限流或 429 时，记录 `Retry-After`（秒�
 
 `.github/workflows/build.yml` 定义 main/tag 发布：回归、契约、GUI build-only、打包、checksum 复核、上传 ZIP/DMG/metadata/checksum，再创建 Release；PR 构建不等于发布。使用 ad-hoc、手动 Gatekeeper 放行，不采用 Developer ID/公证。SHA-256 不认证发布者身份；更详细流程见 [CI_RELEASE](CI_RELEASE.md)。
 
-DMG 文件图标由 `scripts/set-dmg-icon.swift` 复用 `Resources/AppIcon.icns`，嵌入 UDIF 的 `icns/-16455` 资源。脚本读回验证相同字节并核对原有磁盘资源；失败拒绝继续。图标嵌入发生在最终 checksum 之前，不修改已签名的应用包，不依赖发布流程可能丢弃的 Finder 扩展属性。`scripts/test-dmg-icon.sh` 验证仅复制数据字节后的图标保留、映像完整性和非法输入保护；Finder 实际展示及真实发布下载仍须对应环境验收。
+只打包 macOS 27 的 Apple Silicon 单架构版本。Release 使用 `-Osize`，仅在签名前对应用包内的可执行副本执行 `strip -S -x`，不改 SwiftPM 原始二进制或 dSYM。打包脚本要求 `lipo -archs` 结果恰为 `arm64`，签名验证通过后才制作 ZIP 和 ULMO（LZMA）DMG。两种格式分发同一份应用，不生成通用包或 Intel 包。
+
+应用保留完整的 `Resources/AppIcon.icns`。为避免 DMG 文件图标重复携带最大尺寸，`scripts/set-dmg-icon.swift` 用 `iconutil` 提取同一图标的 16、32、128、256 pt 普通和 Retina 版本，嵌入 UDIF 的 `icns/-16455` 资源。脚本读回比对精简图标字节并核对原有磁盘资源，失败拒绝继续。图标嵌入发生在最终 checksum 之前，不修改已签名的应用包，不依赖 Finder 扩展属性。`scripts/test-dmg-icon.sh` 验证仅复制数据字节后的图标尺寸与来源、映像完整性和非法输入保护；Finder 实际展示及真实发布下载仍须对应环境验收。
 
 ## 11. 验证设计
 

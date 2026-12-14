@@ -26,16 +26,12 @@ if [[ -z "$marketing_version" || -z "$build_number" ]]; then
     exit 1
 fi
 
-swift build \
-    --configuration "$configuration" \
-    --arch arm64 \
-    --scratch-path "$scratch_path"
-
-bin_path="$(swift build \
-    --configuration "$configuration" \
-    --arch arm64 \
-    --scratch-path "$scratch_path" \
-    --show-bin-path)"
+build_args=(--configuration "$configuration" --arch arm64 --scratch-path "$scratch_path")
+if [[ "$configuration" == release ]]; then
+    build_args+=(-Xswiftc -Osize)
+fi
+swift build "${build_args[@]}"
+bin_path="$(swift build "${build_args[@]}" --show-bin-path)"
 binary="$bin_path/Relay"
 if [[ ! -x "$binary" ]]; then
     echo "Built executable not found: $binary" >&2
@@ -44,11 +40,21 @@ fi
 
 app_name="Relay.app"
 app_dir="$output_dir/$app_name"
+executable="$app_dir/Contents/MacOS/Relay"
 rm -rf "$app_dir"
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
-cp "$binary" "$app_dir/Contents/MacOS/Relay"
+cp "$binary" "$executable"
 cp "$icon_path" "$app_dir/Contents/Resources/AppIcon.icns"
-chmod 755 "$app_dir/Contents/MacOS/Relay"
+chmod 755 "$executable"
+if [[ "$configuration" == release ]]; then
+    # Only strip the staged copy, before signing. Keep SwiftPM's binary and dSYM intact.
+    strip -S -x "$executable"
+fi
+architectures="$(lipo -archs "$executable")"
+if [[ "$architectures" != arm64 ]]; then
+    echo "Expected an arm64-only Relay executable, got: $architectures" >&2
+    exit 1
+fi
 
 cat > "$app_dir/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -88,6 +94,7 @@ PLIST
 # The current release plan is GitHub Releases with ad-hoc signing. This keeps
 # the archive launchable while avoiding a Developer ID dependency.
 codesign --force --deep --sign - --timestamp=none "$app_dir"
+codesign --verify --strict "$app_dir"
 
 archive_name="Relay-${marketing_version}-macos-arm64.zip"
 archive_path="$output_dir/$archive_name"
@@ -147,3 +154,4 @@ METADATA
 
 printf 'Packaged %s and %s (version %s, build %s, commit %s)\n' \
     "$archive_path" "$dmg_path" "$marketing_version" "$build_number" "$commit_sha"
+stat -f '%z bytes: %N' "$executable" "$archive_path" "$dmg_path"

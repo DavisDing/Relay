@@ -1,6 +1,6 @@
 import Foundation
 
-/// Shared content for the AppKit status item and SwiftUI preview. No balance or currency label.
+/// AppKit status item content. No balance or currency label.
 struct MenuBarStatusPresentation {
     let title: String
     let symbolName: String

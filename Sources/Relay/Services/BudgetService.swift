@@ -49,8 +49,6 @@ public struct BudgetAlertState: Codable, Sendable, Equatable {
         }
     }
 
-    public mutating func removeAccount(_ id: UUID) { delivered = delivered.filter { $0.accountID != id } }
-
     public mutating func retain(month: String, accountID: UUID) {
         delivered = delivered.filter { $0.accountID != accountID || $0.month == month }
     }

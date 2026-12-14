@@ -32,11 +32,6 @@ public enum RelayUpdateStatus: Equatable, Sendable {
     case upToDate(currentVersion: String)
     case available(RelayAppUpdate)
     case failed(message: String)
-
-    public var availableUpdate: RelayAppUpdate? {
-        guard case .available(let update) = self else { return nil }
-        return update
-    }
 }
 
 /// Shared update state so the launch check and the Settings/About page show the
