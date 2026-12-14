@@ -2,17 +2,34 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// AppKit shell for the menu-bar popover and its auxiliary pages.
-///
-/// The dashboard stays a lightweight NSPopover, while forms and detail pages
-/// use borderless key windows with the same panel surface as the dashboard.
-/// SwiftUI sheets hosted directly by an NSPopover are unreliable in accessory
-/// applications: the transient popover can close or lose key-window status as
-/// soon as a sheet is interacted with.
+/// Keep AppKit's window chrome out of the backdrop sampled by SwiftUI glass.
+/// An NSPopover supplies its own material even when its window is nonopaque.
 private final class RelayPanelWindow: NSWindow {
     var prepareToClose: (() -> Bool)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    convenience init(title: String, size: NSSize) {
+        self.init(contentRect: NSRect(origin: .zero, size: size),
+                  styleMask: [.borderless, .closable], backing: .buffered, defer: false)
+        self.title = title
+        isReleasedWhenClosed = false
+        isRestorable = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    }
+
+    func host<Content: View>(_ content: Content) {
+        // NSHostingController can report a zero preferred size before its first
+        // layout. Position the fixed-size panel, not that transient frame.
+        let size = frame.size
+        let host = NSHostingController(rootView: content)
+        host.sizingOptions = []
+        contentViewController = host
+        setContentSize(size)
+    }
 
     override func close() {
         guard prepareToClose?() ?? true else { return }
@@ -43,10 +60,10 @@ private struct RelayAuxiliaryPanel<Content: View>: View {
 }
 
 @MainActor
-public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
+public final class RelayMenuBarController: NSObject, NSWindowDelegate {
     private let store: RelayStore
     private let statusItem: NSStatusItem
-    private let popover: NSPopover
+    private let dashboardWindow: RelayPanelWindow
     private var storeObservation: AnyCancellable?
     private var globalMouseMonitor: Any?
     private var resignActiveObserver: NSObjectProtocol?
@@ -70,7 +87,9 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
         self.onApplyGlobalShortcut = onApplyGlobalShortcut
         self.updateState = RelayUpdateState()
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        self.popover = NSPopover()
+        self.dashboardWindow = RelayPanelWindow(
+            title: "Relay", size: NSSize(width: RelayVisualStyle.panelWidth, height: RelayVisualStyle.panelHeight)
+        )
         super.init()
 
         // Keep a stable public identity and make the item non-removable. Hidden
@@ -90,15 +109,9 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
         statusItem.button?.cell?.usesSingleLineMode = true
         statusItem.button?.cell?.lineBreakMode = .byTruncatingTail
 
-        // Do not use .transient here. A transient popover is allowed to dismiss
-        // itself when an accessory app presents or activates another window,
-        // which made the settings and account forms appear unclickable.
-        popover.behavior = .applicationDefined
-        popover.animates = false
-        popover.delegate = self
-        popover.contentSize = NSSize(width: RelayVisualStyle.panelWidth, height: RelayVisualStyle.panelHeight)
-        popover.contentViewController = NSHostingController(
-            rootView: MainPopoverView(
+        dashboardWindow.delegate = self
+        dashboardWindow.host(
+            MainPopoverView(
                 store: store,
                 initialGlobalShortcutConfiguration: initialGlobalShortcutConfiguration,
                 onApplyGlobalShortcut: onApplyGlobalShortcut,
@@ -118,6 +131,13 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
         }
         installDismissMonitors()
         installAppearanceObservation()
+        if let bar = statusItem.button?.window {
+            for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(statusItemMoved(_:)), name: name, object: bar
+                )
+            }
+        }
         applyConfiguredAppearance()
         updateStatusItem()
         // Perform one silent release check for every app launch. The result is
@@ -139,37 +159,63 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
     public func toggle() {
         defer { resetStatusItemHighlight() }
         pendingDashboardReturn = nil
-        guard let button = statusItem.button else { return }
         // Restore the existing hosting controller, including SwiftUI form state.
         // Only an explicit cancel/save/close may destroy a draft.
         if let window = auxiliaryWindowController?.window {
             if window.isVisible && NSApp.isActive && window.isKeyWindow {
                 window.orderOut(nil)
             } else {
-                NSApp.activate(ignoringOtherApps: true)
-                window.deminiaturize(nil)
-                window.makeKeyAndOrderFront(nil)
-                window.makeFirstResponder(window.initialFirstResponder)
+                showPanel(window)
             }
             return
         }
-        if popover.isShown {
-            popover.performClose(nil)
+        if dashboardWindow.isVisible {
+            dashboardWindow.orderOut(nil)
         } else {
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
-            if let window = popover.contentViewController?.view.window {
-                window.makeFirstResponder(window.initialFirstResponder)
-            }
+            showPanel(dashboardWindow)
         }
     }
 
     public func close() {
         defer { resetStatusItemHighlight() }
         pendingDashboardReturn = nil
-        if popover.isShown { popover.performClose(nil) }
+        dashboardWindow.orderOut(nil)
         auxiliaryWindowController?.window?.orderOut(nil)
+    }
+
+    private func showPanel(_ window: NSWindow, replacing previous: NSRect? = nil) {
+        positionPanel(window, replacing: previous)
+        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(window.initialFirstResponder)
+    }
+
+    // AppKit may finish placing or resizing the status item after the first
+    // presentation. Follow it without ordering windows or stealing focus.
+    @objc private func statusItemMoved(_ notification: Notification) {
+        if dashboardWindow.isVisible { positionPanel(dashboardWindow) }
+    }
+
+    /// Resolve the status button in screen coordinates on each presentation.
+    /// When navigating, keep the previous panel's top-left corner if it fits.
+    private func positionPanel(_ window: NSWindow, replacing previous: NSRect? = nil) {
+        let buttonFrame = statusItem.button.flatMap { button in
+            button.window?.convertToScreen(button.convert(button.bounds, to: nil))
+        }
+        let screen = (previous ?? buttonFrame).flatMap { rect in
+            NSScreen.screens.first { $0.frame.intersects(rect) }
+        } ?? NSScreen.main
+        guard let screen else { return }
+        let visible = screen.visibleFrame
+        let size = window.frame.size
+        let button = buttonFrame.flatMap { screen.frame.intersects($0) ? $0 : nil }
+        let x = previous?.minX ?? ((button?.midX ?? visible.midX) - size.width / 2)
+        let top = previous?.maxY ?? (visible.maxY - 4)
+        window.setFrameOrigin(NSPoint(
+            x: max(visible.minX, min(x, visible.maxX - size.width)),
+            y: max(visible.minY, min(top, visible.maxY) - size.height)
+        ))
     }
 
     @objc private func handleStatusItemClick(_ sender: Any?) {
@@ -194,19 +240,8 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
         button.highlight(false)
     }
 
-    public func popoverDidShow(_ notification: Notification) {
-        resetStatusItemHighlight()
-    }
-
-    public func popoverDidClose(_ notification: Notification) {
-        resetStatusItemHighlight()
-    }
-
     private func installDismissMonitors() {
-        // The popover is application-defined, so close it explicitly when a
-        // click happens in another app. Local events are intentionally not
-        // intercepted: controls in the popover and auxiliary windows must
-        // receive their normal mouse events.
+        // Hide panels on outside clicks without intercepting their controls.
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
@@ -252,7 +287,7 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
 
         let openItem = menu.addItem(
             withTitle: "打开 Relay",
-            action: #selector(openPopoverFromMenu(_:)),
+            action: #selector(openPanelFromMenu(_:)),
             keyEquivalent: ""
         )
         openItem.target = self
@@ -286,8 +321,8 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
-    @objc private func openPopoverFromMenu(_ sender: Any?) {
-        guard !popover.isShown else { return }
+    @objc private func openPanelFromMenu(_ sender: Any?) {
+        guard !dashboardWindow.isVisible else { return }
         toggle()
     }
 
@@ -371,12 +406,8 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
         @ViewBuilder content: () -> Content
     ) {
         guard auxiliaryCloseHandler?.requestClose() ?? true else { return }
-        // Capture the dashboard content frame before dismissing its popover.
-        let anchor: NSRect? = popover.contentViewController.map { controller in
-            let view = controller.view
-            return view.window?.convertToScreen(view.convert(view.bounds, to: nil)) ?? .zero
-        }
-        let screen = statusItem.button?.window?.screen
+        let previous = auxiliaryWindowController?.window ?? dashboardWindow
+        let anchor = previous.isVisible ? previous.frame : nil
         close()
         // Replacing a page is not user navigation back to the dashboard.
         // Detach before closing so the old window cannot schedule a return home.
@@ -388,46 +419,17 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
         auxiliaryWindowController = nil
         auxiliaryCloseHandler = closeHandler
 
-        let window = RelayPanelWindow(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = title
-        window.isReleasedWhenClosed = false
-        window.isRestorable = false
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = true
+        let window = RelayPanelWindow(title: title, size: size)
         window.prepareToClose = { [weak closeHandler] in closeHandler?.requestClose() ?? true }
-        window.contentViewController = NSHostingController(
-            rootView: RelayAuxiliaryPanel(size: size) {
+        window.host(
+            RelayAuxiliaryPanel(size: size) {
                 AnyView(content())
             }
         )
         window.delegate = self
 
-        let controller = NSWindowController(window: window)
-        auxiliaryWindowController = controller
-        if let screen {
-            let visible = screen.visibleFrame
-            let buttonFrame = statusItem.button?.window?.frame ?? visible
-            let contentTop = anchor.flatMap { $0 == .zero ? nil : $0 }
-            let rect = NSRect(
-                x: contentTop?.minX ?? (buttonFrame.midX - size.width / 2),
-                y: (contentTop?.maxY ?? visible.maxY) - size.height,
-                width: size.width, height: size.height
-            )
-            var frame = window.frameRect(forContentRect: rect)
-            frame.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
-            frame.origin.y = max(visible.minY, min(frame.minY, visible.maxY - frame.height))
-            window.setFrame(frame, display: false)
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        controller.showWindow(nil)
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(window.initialFirstResponder)
+        auxiliaryWindowController = NSWindowController(window: window)
+        showPanel(window, replacing: anchor)
     }
 
     private func closeAuxiliaryWindow() {
@@ -527,8 +529,9 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
     }
 
     public func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow,
-              window === auxiliaryWindowController?.window else { return }
+        guard let window = notification.object as? NSWindow else { return }
+        resetStatusItemHighlight()
+        guard window === auxiliaryWindowController?.window else { return }
         auxiliaryWindowController = nil
         auxiliaryCloseHandler?.prepareToClose = nil
         auxiliaryCloseHandler?.prepareToTerminate = nil
@@ -540,14 +543,8 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate, NSPopover
             guard let self, self.pendingDashboardReturn == request else { return }
             self.pendingDashboardReturn = nil
             // A later hide/toggle/page change cancels this pending return.
-            guard self.auxiliaryWindowController == nil,
-                  !self.popover.isShown, let button = self.statusItem.button else { return }
-            NSApp.activate(ignoringOtherApps: true)
-            self.popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            self.popover.contentViewController?.view.window?.makeKey()
-            if let window = self.popover.contentViewController?.view.window {
-                window.makeFirstResponder(window.initialFirstResponder)
-            }
+            guard self.auxiliaryWindowController == nil, !self.dashboardWindow.isVisible else { return }
+            self.showPanel(self.dashboardWindow)
         }
     }
 

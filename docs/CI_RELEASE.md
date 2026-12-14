@@ -28,7 +28,7 @@ CI 构建使用 GitHub Actions 的 `xcode-27` arm64 runner，因为 `Package.swi
 
 ## 应用图标
 
-正式图标位于 `Resources/AppIcon.icns`；`Resources/AppIcon.png` 是 1024×1024 透明底母图，不随应用分发。`scripts/package-app.sh` 检查 ICNS 格式，将图标复制到 `Relay.app/Contents/Resources/AppIcon.icns`，并写入 `CFBundleIconFile=AppIcon.icns`，随后对完整应用包签名。应用图标不替换菜单栏按钮或页面内的功能图标。
+正式图标为「接力」默认外观的静态 `Resources/AppIcon.icns`，含 16、32、128、256、512 pt 的 1×/2× 图像。`Resources/AppIcon.png` 是 1024×1024 透明底母图，不随应用分发。`scripts/package-app.sh` 检查 ICNS 格式，将图标复制到 `Relay.app/Contents/Resources/AppIcon.icns`，并写入 `CFBundleIconFile=AppIcon.icns`，随后对完整应用包签名。应用图标不替换菜单栏按钮或页面内的功能图标。
 
 DMG 文件本身使用同一正式图标的精简副本。`scripts/set-dmg-icon.swift` 用 `iconutil` 保留 16、32、128、256 pt 的 1×/2× 图像（最高 512 像素），再通过 `hdiutil udifrez` 将 `icns`（ID `-16455`）嵌入 UDIF 文件内容。脚本读回比对精简副本并确认既有磁盘资源未改变，不依赖文件扩展属性或本机 Finder 资源分叉。应用内仍为完整 ICNS。嵌入失败会停止打包，最终 ZIP/DMG 校验值在图标嵌入完成后生成。已发布的旧 DMG 不会因此自动改变。
 

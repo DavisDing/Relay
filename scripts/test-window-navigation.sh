@@ -51,7 +51,7 @@ cp "$ROOT/Tests/AccountDetailRefreshChecks.swift" "$ROOT/Tests/GUIVerificationSe
   "$ROOT/Tests/WindowNavigationContractChecks.swift" "$SNAPSHOT/Tests/"
 mkdir -p "$WORK/RelayNavigationChecks.app/Contents/MacOS"
 BINARY="$WORK/RelayNavigationChecks.app/Contents/MacOS/relay-navigation-checks"
-swiftc "${COMPILE[@]}" \
+swiftc "${COMPILE[@]}" -D RELAY_NAVIGATION_CHECKS \
   "$SNAPSHOT"/Sources/Relay/Models/*.swift "$SNAPSHOT"/Sources/Relay/Persistence/*.swift \
   "$SNAPSHOT"/Sources/Relay/Services/*.swift "$SNAPSHOT"/Sources/Relay/UI/*.swift \
   "$SNAPSHOT/Tests/AccountDetailRefreshChecks.swift" \

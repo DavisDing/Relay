@@ -36,10 +36,28 @@ struct WindowNavigationContractChecks {
         }
     }
 
+    // SwiftUI's virtual elements expose the public AX selectors but need
+    // not conform to the full AppKit NSAccessibilityProtocol.
+    @MainActor static func children(of element: AnyObject) -> [Any] {
+        var children = element.accessibilityChildren?() ?? []
+        // A scroll area's direct children may only be its AppKit controls.
+        // Include the SwiftUI headings exposed for linear navigation.
+        if let scroll = element as? NSScrollView {
+            for item in scroll.accessibilityChildrenInNavigationOrder() ?? [] {
+                if !children.contains(where: { ($0 as AnyObject) === item }) {
+                    children.append(item)
+                }
+            }
+        }
+        return children
+    }
+
     @MainActor static func accessibleText(in node: Any, depth: Int = 0) -> [String] {
-        guard depth < 30, let element = node as? NSAccessibilityProtocol else { return [] }
-        let own = [element.accessibilityLabel(), element.accessibilityValue() as? String].compactMap { $0 }
-        return own + (element.accessibilityChildren() ?? []).flatMap { accessibleText(in: $0, depth: depth + 1) }
+        guard depth < 30 else { return [] }
+        let element = node as AnyObject
+        let value: (() -> Any?)? = element.accessibilityValue
+        let own = [element.accessibilityLabel?(), element.accessibilityTitle?(), value?() as? String].compactMap { $0 }
+        return own + children(of: element).flatMap { accessibleText(in: $0, depth: depth + 1) }
     }
 
     @MainActor static func textFields(in view: NSView) -> [NSTextField] {
@@ -57,11 +75,13 @@ struct WindowNavigationContractChecks {
     }
 
     @MainActor static func press(_ label: String, in node: Any, depth: Int = 0) -> Bool {
-        guard depth < 30, let element = node as? NSAccessibilityProtocol else { return false }
-        if element.accessibilityRole() == .button, element.accessibilityLabel() == label {
-            return element.accessibilityPerformPress()
+        guard depth < 30 else { return false }
+        let element = node as AnyObject
+        if element.accessibilityRole?() == .button,
+           element.accessibilityLabel?() == label || element.accessibilityTitle?() == label {
+            return element.accessibilityPerformPress?() ?? false
         }
-        return (element.accessibilityChildren() ?? []).contains { press(label, in: $0, depth: depth + 1) }
+        return children(of: element).contains { press(label, in: $0, depth: depth + 1) }
     }
 
     @MainActor static func run() async throws {
@@ -79,7 +99,7 @@ struct WindowNavigationContractChecks {
             owner?.close()
             controller.close()
         }
-        let popover: NSPopover = try field("popover", in: controller)
+        let home: NSWindow = try field("dashboardWindow", in: controller)
         let statusItem: NSStatusItem = try field("statusItem", in: controller)
         guard let button = statusItem.button else {
             throw NavigationCheckFailure(message: "Missing status button")
@@ -91,40 +111,51 @@ struct WindowNavigationContractChecks {
         func statusButtonIsReleased() -> Bool {
             button.state == .off && !button.isHighlighted
         }
+        func checkGlassWindow(_ window: NSWindow, _ name: String) throws {
+            try check(!window.styleMask.contains(.titled) && window.styleMask.contains(.closable),
+                      "\(name) uses a closable panel without a title bar")
+            try check(!window.isOpaque && window.backgroundColor.alphaComponent == 0,
+                      "\(name) has no AppKit fill behind the glass")
+            try check(window.canBecomeKey && window.canBecomeMain, "\(name) accepts keyboard focus")
+            try check(!window.isReleasedWhenClosed && !window.isRestorable,
+                      "\(name) keeps the transient panel lifecycle")
+            try check(window.screen?.visibleFrame.contains(window.frame) == true,
+                      "\(name) fits the active screen")
+        }
         // Inject a retained press into the actual AppKit button. Dispatch its
         // action rather than calling toggle(), so the mouse-action path is covered.
         // This does not replace manual mouse tracking / visual verification.
         latchStatusButton()
         try check(!statusButtonIsReleased(), "Retained-press fixture is active")
         try check(button.sendAction(button.action, to: button.target), "Status button has a working action")
-        try check(!popover.isShown, "Status action waits for native button tracking to finish")
+        try check(!home.isVisible, "Status action waits for native button tracking to finish")
         try await eventually("status action opens home and releases its press") {
-            popover.isShown && statusButtonIsReleased()
+            home.isVisible && statusButtonIsReleased()
         }
         latchStatusButton()
         try check(button.sendAction(button.action, to: button.target), "Status button can toggle home closed")
         try await eventually("second status action closes home and releases its press") {
-            !popover.isShown && statusButtonIsReleased()
+            !home.isVisible && statusButtonIsReleased()
         }
         controller.toggle()
-        try await eventually("home is ready for native close") { popover.isShown }
+        try await eventually("home is ready for native close") { home.isVisible }
         latchStatusButton()
-        popover.close()
-        try await eventually("native popover close releases the status button") {
-            !popover.isShown && statusButtonIsReleased()
+        home.close()
+        try await eventually("native dashboard close releases the status button") {
+            !home.isVisible && statusButtonIsReleased()
         }
         latchStatusButton()
         controller.close()
         try check(statusButtonIsReleased(), "Closing an already hidden panel releases its press")
         controller.toggle()
-        try await eventually("home is ready for focus loss") { popover.isShown }
+        try await eventually("home is ready for focus loss") { home.isVisible }
         latchStatusButton()
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
         try await eventually("focus loss hides home and releases the status button") {
-            !popover.isShown && statusButtonIsReleased()
+            !home.isVisible && statusButtonIsReleased()
         }
         print("PASSED: injected status-button press releases after action dispatch, native close and focus loss")
-        guard let host = popover.contentViewController as? NSHostingController<MainPopoverView> else {
+        guard let host = home.contentViewController as? NSHostingController<MainPopoverView> else {
             throw NavigationCheckFailure(message: "Missing dashboard host")
         }
         let settings: () -> Void = try field("onPresentSettings", in: host.rootView)
@@ -143,8 +174,19 @@ struct WindowNavigationContractChecks {
             ("detail", { detail(account) }), ("consumption", { consumption?() })
         ]
         controller.toggle()
-        try await eventually("menu-bar anchor can show home") { popover.isShown }
-        try check(popover.contentSize == NSSize(width: 320, height: 480), "AC-020: compact home dimensions")
+        try await eventually("menu-bar anchor can show home") { home.isVisible }
+        try check(home.contentView?.bounds.size == NSSize(width: 320, height: 480), "AC-020: compact home dimensions")
+        try checkGlassWindow(home, "home")
+        try check(home.contentViewController === host, "Native close and reopen retain the dashboard host")
+        if let anchor = button.window?.convertToScreen(button.convert(button.bounds, to: nil)),
+           let visible = home.screen?.visibleFrame, visible.minY < anchor.minY {
+            let expectedX = max(visible.minX, min(anchor.midX - 160, visible.maxX - 320))
+            try check(abs(home.frame.minX - expectedX) <= 1 && home.frame.maxY <= anchor.minY,
+                      "Dashboard opens below the status button with horizontal edge clamping")
+        }
+        try await eventually("home initially focuses a neutral responder") {
+            home.firstResponder is RelayInitialFocusView
+        }
 
         // The glass panel must not absorb clicks or merge its controls into one AX element.
         try await eventually("independent home glass controls") {
@@ -153,7 +195,7 @@ struct WindowNavigationContractChecks {
         }
         try check(press("隐藏首页金额与积分", in: host.view), "Home privacy button is actionable")
         try await eventually("privacy button changes state in place") {
-            popover.isShown && accessibleText(in: host.view).contains("显示首页金额与积分")
+            home.isVisible && accessibleText(in: host.view).contains("显示首页金额与积分")
         }
         try check(press("显示首页金额与积分", in: host.view), "Home privacy setting can be restored")
         try check(press("设置", in: host.view), "Adjacent settings button is actionable")
@@ -163,12 +205,15 @@ struct WindowNavigationContractChecks {
         }
         for (tab, section) in [("数据", "数据刷新"), ("账户", "账号顺序与管理"), ("常规", "外观")] {
             try check(press(tab, in: settingsContent), "\(tab) tab is independently actionable")
-            try await eventually("selected tab shows \(section) without moving focus into a field") {
-                settingsWindow.firstResponder is RelayInitialFocusView && accessibleText(in: settingsContent).contains(section)
+            try await eventually("selected tab shows \(section)") {
+                accessibleText(in: settingsContent).contains(section)
+            }
+            try await eventually("\(section) keeps neutral focus") {
+                settingsWindow.firstResponder is RelayInitialFocusView
             }
         }
         try check(press("返回首页", in: settingsContent), "Shared glass back button is actionable")
-        try await eventually("glass back button returns home") { try currentWindow() == nil && popover.isShown }
+        try await eventually("glass back button returns home") { try currentWindow() == nil && home.isVisible }
         print("PASSED: independent home actions, settings selection, neutral focus and return through glass controls")
 
         for (name, open) in routes {
@@ -179,16 +224,12 @@ struct WindowNavigationContractChecks {
             guard let window = try currentWindow() else { throw NavigationCheckFailure(message: "No \(name) window") }
             let size = name == "detail" ? NSSize(width: 350, height: 500) : NSSize(width: 320, height: 480)
             try check(window.contentView?.bounds.size == size, "AC-020: \(name) content has size \(size)")
-            try check(window.styleMask.contains(.borderless), "\(name) uses the shared borderless panel shell")
-            try check(!window.styleMask.contains(.titled), "\(name) does not show a native title bar")
-            try check(window.isOpaque == false, "\(name) keeps the panel surface transparent outside its rounded content")
-            try check(!popover.isShown, "Opening \(name) hides home")
-            try check(window.canBecomeKey && window.canBecomeMain, "\(name) accepts keyboard focus")
+            try checkGlassWindow(window, name)
+            try check(abs(window.frame.maxY - home.frame.maxY) <= 1, "\(name) aligns with the dashboard top edge")
+            try check(!home.isVisible, "Opening \(name) hides home")
             try await eventually("\(name) initially focuses a neutral responder") {
                 window.firstResponder is RelayInitialFocusView
             }
-            try check(window.isReleasedWhenClosed == false && window.isRestorable == false,
-                      "\(name) keeps the existing transient panel lifecycle")
 
             // Hiding is not closing: preserve each route's exact window and content.
             let contentView = window.contentView
@@ -196,18 +237,18 @@ struct WindowNavigationContractChecks {
             controller.close()
             try await settle()
             try check(statusButtonIsReleased(), "Hiding \(name) releases the status button")
-            try check(!window.isVisible && !popover.isShown, "Hiding \(name) does not return home")
+            try check(!window.isVisible && !home.isVisible, "Hiding \(name) does not return home")
             try check(try currentWindow() === window, "Hiding \(name) retains the page")
             latchStatusButton()
             controller.toggle()
             try await eventually("reopening \(name) restores its window") { window.isVisible }
             try check(statusButtonIsReleased(), "Restoring \(name) releases the status button")
-            try check(try currentWindow() === window && window.contentView === contentView && !popover.isShown,
+            try check(try currentWindow() === window && window.contentView === contentView && !home.isVisible,
                       "Reopening \(name) preserves the window and hosted content")
 
             latchStatusButton()
             window.performClose(nil)
-            try await eventually("native close of \(name) returns home") { try currentWindow() == nil && popover.isShown }
+            try await eventually("native close of \(name) returns home") { try currentWindow() == nil && home.isVisible }
             try check(statusButtonIsReleased(), "Returning home from \(name) releases the status button")
             try check(!window.isVisible, "Closed \(name) does not remain visible")
 
@@ -218,7 +259,7 @@ struct WindowNavigationContractChecks {
             let reopenedOwner: NSWindowController? = try field("auxiliaryWindowController", in: controller)
             try check(reopenedOwner?.window !== window, "Closed \(name) is not accidentally reused")
             reopenedOwner?.close()
-            try await eventually("controller close of \(name) returns home") { try currentWindow() == nil && popover.isShown }
+            try await eventually("controller close of \(name) returns home") { try currentWindow() == nil && home.isVisible }
         }
         // Exercise the actual hosted fields and native/controller/replacement
         // close paths. Synthetic decisions avoid blocking unattended checks.
@@ -251,7 +292,7 @@ struct WindowNavigationContractChecks {
             controller.toggle()
             allowDiscard = true
             window.performClose(nil)
-            try await eventually("discard closes dirty \(name)") { try currentWindow() == nil && popover.isShown }
+            try await eventually("discard closes dirty \(name)") { try currentWindow() == nil && home.isVisible }
         }
         manage?()
         try await eventually("account management route opens") { try currentWindow()?.isVisible == true }
@@ -279,7 +320,7 @@ struct WindowNavigationContractChecks {
         try await settle()
         try check(try currentWindow() === failedSettingsWindow && failedSettingsWindow.isVisible,
                   "Failed settings save blocks native close")
-        try check(!popover.isShown && store.settings == beforeSettingsFailure, "Settings failure retains the current page and saved values")
+        try check(!home.isVisible && store.settings == beforeSettingsFailure, "Settings failure retains the current page and saved values")
         try check(accessibleText(in: failedSettingsWindow.contentView!).contains(where: { $0.contains("未保存更改") }),
                   "Settings save error is visible on the page")
         try check(accessibleText(in: failedSettingsWindow.contentView!).contains("放弃更改"),
@@ -307,7 +348,7 @@ struct WindowNavigationContractChecks {
         try await settle()
         repository.failSettingsWrites = false
         failedSettingsWindow.close()
-        try await eventually("retry saves settings and returns home") { try currentWindow() == nil && popover.isShown }
+        try await eventually("retry saves settings and returns home") { try currentWindow() == nil && home.isVisible }
         print("PASSED: settings save failure retains its page for native/controller close and page replacement; retry recovers")
         settings()
         try await settle()
@@ -325,7 +366,7 @@ struct WindowNavigationContractChecks {
         let discardGate: RelayPageCloseHandler? = try field("auxiliaryCloseHandler", in: controller)
         discardGate?.confirmDiscard = { _ in true }
         try check(press("放弃更改", in: discardWindow.contentView!), "Actual discard button has an accessibility action")
-        try await eventually("discard exits settings despite persistent save failure") { try currentWindow() == nil && popover.isShown }
+        try await eventually("discard exits settings despite persistent save failure") { try currentWindow() == nil && home.isVisible }
         try check(store.settings == savedAfterRetry, "Discard does not write the settings draft")
         repository.failSettingsWrites = false
 
@@ -378,7 +419,7 @@ struct WindowNavigationContractChecks {
         try repository.deleteAccount(id: configuration.id)
         store.updateTemporalPresentation(at: updatedSnapshot.fetchedAt)
         try await settle()
-        try check(try currentWindow() == nil && popover.isShown, "Deleted detail returns home instead of showing stale data")
+        try check(try currentWindow() == nil && home.isVisible, "Deleted detail returns home instead of showing stale data")
         print("PASSED: hosted detail updates visible/hidden data without replacing the window; removal returns home")
 
         let gateway = AccountConfiguration(displayName: "Gateway detail fixture", providerKind: .workbuddy2api,
@@ -406,15 +447,14 @@ struct WindowNavigationContractChecks {
         try check(accessibleText(in: childView).contains(where: { $0.contains(child.displayName) }), "Disabled child retains displayed data")
         childWindow.close()
         try await settle()
-        try check(popover.isShown, "Child detail still returns home explicitly")
+        try check(home.isVisible, "Child detail still returns home explicitly")
         print("PASSED: detail read failure/recovery and hidden/disabled gateway retention")
         let unsyncedGateway = AccountConfiguration(displayName: "Unsynced audit gateway", providerKind: .workbuddy2api,
             siteOrigin: URL(string: "http://localhost:7999")!)
         try repository.upsertAccount(unsyncedGateway)
         store.updateTemporalPresentation(at: Date())
-        controller.toggle()
         try await eventually("gateway notice appears in the actual home accessibility tree") {
-            accessibleText(in: host.view).contains(where: { $0.contains("Unsynced audit gateway：尚未同步内部账号") })
+            home.isVisible && accessibleText(in: host.view).contains(where: { $0.contains("Unsynced audit gateway：尚未同步内部账号") })
         }
         controller.close()
 
@@ -422,31 +462,31 @@ struct WindowNavigationContractChecks {
         let retainedWindow = try currentWindow()
         controller.close()
         try await settle()
-        try check(!popover.isShown && retainedWindow?.isVisible == false, "Hide must not reopen home")
+        try check(!home.isVisible && retainedWindow?.isVisible == false, "Hide must not reopen home")
         try check(try currentWindow() === retainedWindow, "Hide preserves the page")
         controller.toggle()
         try await settle()
-        try check(retainedWindow?.isVisible == true && !popover.isShown, "Reopen restores the same page")
+        try check(retainedWindow?.isVisible == true && !home.isVisible, "Reopen restores the same page")
 
         // Replacing a live auxiliary window must not trigger its return-home callback.
         edit(account)
         try await settle()
-        try check(try currentWindow() !== retainedWindow && !popover.isShown, "Page replacement does not flash home")
+        try check(try currentWindow() !== retainedWindow && !home.isVisible, "Page replacement does not flash home")
 
         // An explicit hide after close wins over its deferred dashboard return.
         try currentWindow()?.close()
         controller.close()
         try await settle()
-        try check(!popover.isShown, "Hide cancels a queued return")
+        try check(!home.isVisible, "Hide cancels a queued return")
 
         settings()
         try currentWindow()?.close()
         add()
         try await settle()
-        try check(try currentWindow() != nil && !popover.isShown, "A newer page cancels a queued return")
+        try check(try currentWindow() != nil && !home.isVisible, "A newer page cancels a queued return")
         try currentWindow()?.close()
         try await settle()
-        try check(popover.isShown, "Replacement page still returns home when closed")
+        try check(home.isVisible, "Replacement page still returns home when closed")
         print("PASSED: settings/add/edit/detail close to home; hide/restore, replacement and queued-return cancellation")
     }
 

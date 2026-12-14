@@ -99,6 +99,7 @@ struct RelayFormFeedback: View {
 /// in-flight forms) mounted when the system changes its accessibility settings.
 private struct RelayPanelSurface: ViewModifier {
     let cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -107,9 +108,18 @@ private struct RelayPanelSurface: ViewModifier {
         let solid = reduceTransparency || contrast == .increased
         content
             .background {
-                if solid { shape.fill(Color(nsColor: .windowBackgroundColor)) }
+                // Keep glass out of the control hierarchy. The thin blur diffuses
+                // text in other windows that would read through Clear alone.
+                if solid {
+                    shape.fill(Color(nsColor: .windowBackgroundColor))
+                } else {
+                    shape.fill(scheme == .dark ? Color.black.opacity(0.38) : Color.white.opacity(0.12))
+                        .glassEffect(.clear, in: shape)
+                        .background(.ultraThinMaterial, in: shape)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            .glassEffect(solid ? .identity : .regular, in: shape)
             .overlay {
                 if solid {
                     shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.55 : 0.25), lineWidth: 1)
@@ -366,6 +376,11 @@ struct RelayProviderIcon: View {
 public extension View {
     func relayPanelSurface(cornerRadius: CGFloat = RelayVisualStyle.panelCornerRadius) -> some View {
         modifier(RelayPanelSurface(cornerRadius: cornerRadius)).relayInitialFocus()
+            #if RELAY_NAVIGATION_CHECKS
+            // Ask SwiftUI to publish its accessibility tree for the test process
+            // without requiring VoiceOver or changing the user's preferences.
+            .environment(\.accessibilityEnabled, true)
+            #endif
     }
     func relaySummarySurface() -> some View {
         modifier(RelaySurface(kind: .summary, cornerRadius: 14))

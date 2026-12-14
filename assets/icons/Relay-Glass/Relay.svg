@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Relay</title>
+  <defs>
+    <linearGradient id="gradient-Return" gradientUnits="userSpaceOnUse" x1="548" y1="498" x2="704" y2="846">
+      <stop offset="0" stop-color="#0724D2"/>
+      <stop offset="1" stop-color="#7542FB"/>
+    </linearGradient>
+    <linearGradient id="gradient-Arc" gradientUnits="userSpaceOnUse" x1="493" y1="160" x2="621" y2="608">
+      <stop offset="0" stop-color="#00C0FF"/>
+      <stop offset="1" stop-color="#0747F5"/>
+    </linearGradient>
+    <linearGradient id="gradient-Meter" gradientUnits="userSpaceOnUse" x1="301" y1="407" x2="262" y2="849">
+      <stop offset="0" stop-color="#00E0BD"/>
+      <stop offset="1" stop-color="#0079FC"/>
+    </linearGradient>
+  </defs>
+  <path id="Return" fill="url(#gradient-Return)" fill-opacity="0.83" d="
+      M 464.98 580.07
+      L 635.98 824.07
+      C 663.08 862.74 716.40 872.12 755.07 845.02
+      C 793.74 817.92 803.12 764.60 776.02 725.93
+      L 605.02 481.93
+      C 577.92 443.26 524.60 433.88 485.93 460.98
+      C 447.26 488.08 437.88 541.40 464.98 580.07
+      Z"/>
+  <path id="Arc" fill="url(#gradient-Arc)" fill-opacity="0.77" d="
+      M 334 331.50
+      L 587 331.50
+      C 604.01 331.50 617.86 333.90 628.64 338.05
+      C 636.69 341.14 642.58 345.03 646.83 349.49
+      C 653.99 357.01 657.39 367.58 656.16 380.14
+      C 654.69 395.06 646.82 410.20 633.36 421.87
+      C 616.37 436.61 591.35 445.50 558 445.50
+      L 535 445.50
+      C 487.78 445.50 449.50 483.78 449.50 531.00
+      C 449.50 578.22 487.78 616.50 535 616.50
+      L 558 616.50
+      C 631.59 616.50 696.55 593.42 745.39 551.07
+      C 791.81 510.81 820.58 455.46 826.34 396.86
+      C 832.32 335.98 813 276.03 770.67 231.58
+      C 726.50 185.17 662.36 160.50 587 160.50
+      L 334 160.50
+      C 286.78 160.50 248.50 198.78 248.50 246.00
+      C 248.50 293.22 286.78 331.50 334 331.50
+      Z"/>
+  <path id="Meter" fill="url(#gradient-Meter)" fill-opacity="0.95" d="
+      M 213.45 469.30
+      L 169.45 762.30
+      C 162.44 809 194.61 852.54 241.30 859.55
+      C 288 866.56 331.54 834.39 338.55 787.70
+      L 382.55 494.70
+      C 389.56 448 357.39 404.46 310.70 397.45
+      C 264 390.44 220.46 422.61 213.45 469.30
+      Z"/>
+</svg>

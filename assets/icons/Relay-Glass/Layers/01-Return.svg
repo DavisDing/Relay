@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Relay</title>
+  <defs>
+    <linearGradient id="gradient-Return" gradientUnits="userSpaceOnUse" x1="548" y1="498" x2="704" y2="846">
+      <stop offset="0" stop-color="#0724D2"/>
+      <stop offset="1" stop-color="#7542FB"/>
+    </linearGradient>
+  </defs>
+  <path id="Return" fill="url(#gradient-Return)" fill-opacity="0.83" d="
+      M 464.98 580.07
+      L 635.98 824.07
+      C 663.08 862.74 716.40 872.12 755.07 845.02
+      C 793.74 817.92 803.12 764.60 776.02 725.93
+      L 605.02 481.93
+      C 577.92 443.26 524.60 433.88 485.93 460.98
+      C 447.26 488.08 437.88 541.40 464.98 580.07
+      Z"/>
+</svg>
