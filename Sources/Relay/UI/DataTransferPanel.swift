@@ -163,7 +163,7 @@ struct DataTransferPanel: View {
                 Button("确认导入") { confirmImport(preview) }
                     .disabled(isBusy).buttonStyle(RelayCapsuleButtonStyle(.primary, isLoading: isBusy))
             }
-        }.padding(20).frame(width: 420).relayInitialFocus()
+        }.padding(20).frame(width: 420).relayPanelSurface()
     }
 
     private func backupDateText(_ date: Date, format: String) -> String {
@@ -193,7 +193,7 @@ struct DataTransferPanel: View {
                 Button("取消") { backupPreview = nil }.disabled(isBusy).buttonStyle(RelayCapsuleButtonStyle(.secondary))
                 Button("确认恢复") { restore(preview) }.disabled(isBusy).buttonStyle(RelayCapsuleButtonStyle(.primary, isLoading: isBusy))
             }
-        }.padding(20).frame(width: 420).relayInitialFocus()
+        }.padding(20).frame(width: 420).relayPanelSurface()
     }
 
     private func exportUsage() {

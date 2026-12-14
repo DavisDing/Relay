@@ -66,7 +66,19 @@ struct RelayVisualPreview {
             adapters: ProviderAdapterRegistry(adapters: []), automaticallyRefresh: false)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 700),
             styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "Relay UI 预览 · 离线示例"
+        window.title = "Relay Liquid Glass · 离线预览"
+        let menu = NSMenu()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关闭预览", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        appMenu.addItem(withTitle: "退出预览", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let item = NSMenuItem()
+        menu.addItem(item)
+        item.submenu = appMenu
+        app.mainMenu = menu
+        // Do not put a solid canvas behind the glass. Let the panel sample the
+        // actual desktop while keeping gallery controls on a separate surface.
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: RelayPreviewGallery(store: store, partialAccountID: partialAccountID))
         window.center()
@@ -91,33 +103,39 @@ private struct RelayPreviewGallery: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Text("真实 SwiftUI 页面 · 离线示例数据").font(.headline)
-            Picker("预览页面", selection: $page) {
-                ForEach(pages, id: \.self) { Text($0).tag($0) }
-            }.pickerStyle(.segmented)
-            Picker("外观", selection: $darkAppearance) {
-                Text("浅色").tag(false)
-                Text("深色").tag(true)
-            }.pickerStyle(.segmented).frame(width: 140)
-            if page == "首页", let id = partialAccountID, store.accountConfiguration(id: id) != nil {
-                Toggle("包含今日消费未知的示例账户", isOn: Binding(
-                    get: { store.accountConfiguration(id: id)?.isHidden == false },
-                    set: { store.setHidden(accountID: id, hidden: !$0) }
-                )).toggleStyle(.checkbox)
+            VStack(spacing: 8) {
+                Text("Relay · Liquid Glass 离线预览").font(.headline)
+                Picker("预览页面", selection: $page) {
+                    ForEach(pages, id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.segmented)
+                Picker("外观", selection: $darkAppearance) {
+                    Text("浅色").tag(false)
+                    Text("深色").tag(true)
+                }.pickerStyle(.segmented).frame(width: 140)
+                if page == "首页", let id = partialAccountID, store.accountConfiguration(id: id) != nil {
+                    Toggle("包含今日消费未知的示例账户", isOn: Binding(
+                        get: { store.accountConfiguration(id: id)?.isHidden == false },
+                        set: { store.setHidden(accountID: id, hidden: !$0) }
+                    )).toggleStyle(.checkbox)
+                }
+                if page == "账户详情" {
+                    Picker("预览账户", selection: Binding(get: { selectedAccountID ?? store.accounts.first?.id ?? "" },
+                        set: { selectedAccountID = $0 })) {
+                        ForEach(previewAccounts) { Text($0.name).tag($0.id) }
+                    }.frame(width: 320)
+                }
+                Text("\(Int(previewSize.width)) × \(Int(previewSize.height)) pt")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            if page == "账户详情" {
-                Picker("预览账户", selection: Binding(get: { selectedAccountID ?? store.accounts.first?.id ?? "" },
-                    set: { selectedAccountID = $0 })) {
-                    ForEach(previewAccounts) { Text($0.name).tag($0.id) }
-                }.frame(width: 320)
-            }
+            .padding(12)
+            .frame(maxWidth: .infinity)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             Spacer(minLength: 0)
-            preview(colorScheme: darkAppearance ? .dark : .light, title: "\(Int(previewSize.width)) × \(Int(previewSize.height)) pt")
+            preview(colorScheme: darkAppearance ? .dark : .light)
             Spacer(minLength: 0)
         }
         .padding(16)
         .frame(width: 680, height: 700)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var previewSize: CGSize {
@@ -133,16 +151,13 @@ private struct RelayPreviewGallery: View {
         store.accounts + store.dashboardAccounts.filter { item in !store.accounts.contains { $0.id == item.id } }
     }
 
-    private func preview(colorScheme: ColorScheme, title: String) -> some View {
-        VStack(spacing: 8) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            content
-                .id(page)
-                .frame(width: previewSize.width, height: previewSize.height)
-                .environment(\.colorScheme, colorScheme)
-                .preferredColorScheme(colorScheme)
-                .clipShape(RoundedRectangle(cornerRadius: RelayVisualStyle.panelCornerRadius, style: .continuous))
-        }
+    private func preview(colorScheme: ColorScheme) -> some View {
+        content
+            .id(page)
+            .frame(width: previewSize.width, height: previewSize.height)
+            .environment(\.colorScheme, colorScheme)
+            .preferredColorScheme(colorScheme)
+            .clipShape(RoundedRectangle(cornerRadius: RelayVisualStyle.panelCornerRadius, style: .continuous))
     }
 
     @ViewBuilder private var content: some View {

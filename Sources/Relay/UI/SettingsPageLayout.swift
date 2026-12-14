@@ -38,6 +38,8 @@ struct SettingsTabBar: View {
     @Binding var selectedTab: SettingsTab
     @Namespace private var indicator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityShowBorders) private var showBorders
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
@@ -58,10 +60,14 @@ struct SettingsTabBar: View {
                     .background {
                         if selected {
                             let shape = RoundedRectangle(cornerRadius: RelayVisualStyle.radiusMedium, style: .continuous)
-                            shape.fill(Color(nsColor: .controlBackgroundColor))
-                                .overlay { shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.55 : 0.08)) }
+                            let solid = reduceTransparency || contrast == .increased
+                            shape.fill(solid ? Color(nsColor: .controlBackgroundColor) : Color.accentColor.opacity(0.12))
+                                .overlay {
+                                    shape.strokeBorder(Color.primary.opacity(solid || showBorders ? 0.55 : 0.08))
+                                }
                                 .matchedGeometryEffect(id: "selectedTab", in: indicator)
                                 .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
                     }
                 }

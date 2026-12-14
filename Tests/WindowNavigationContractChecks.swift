@@ -145,6 +145,32 @@ struct WindowNavigationContractChecks {
         controller.toggle()
         try await eventually("menu-bar anchor can show home") { popover.isShown }
         try check(popover.contentSize == NSSize(width: 320, height: 480), "AC-020: compact home dimensions")
+
+        // The glass panel must not absorb clicks or merge its controls into one AX element.
+        try await eventually("independent home glass controls") {
+            let labels = accessibleText(in: host.view)
+            return labels.contains("隐藏首页金额与积分") && labels.contains("设置") && labels.contains("刷新全部账户")
+        }
+        try check(press("隐藏首页金额与积分", in: host.view), "Home privacy button is actionable")
+        try await eventually("privacy button changes state in place") {
+            popover.isShown && accessibleText(in: host.view).contains("显示首页金额与积分")
+        }
+        try check(press("显示首页金额与积分", in: host.view), "Home privacy setting can be restored")
+        try check(press("设置", in: host.view), "Adjacent settings button is actionable")
+        try await eventually("settings opens from the actual glass button") { try currentWindow()?.isVisible == true }
+        guard let settingsWindow = try currentWindow(), let settingsContent = settingsWindow.contentView else {
+            throw NavigationCheckFailure(message: "Missing settings window for glass controls")
+        }
+        for (tab, section) in [("数据", "数据刷新"), ("账户", "账号顺序与管理"), ("常规", "外观")] {
+            try check(press(tab, in: settingsContent), "\(tab) tab is independently actionable")
+            try await eventually("selected tab shows \(section) without moving focus into a field") {
+                settingsWindow.firstResponder is RelayInitialFocusView && accessibleText(in: settingsContent).contains(section)
+            }
+        }
+        try check(press("返回首页", in: settingsContent), "Shared glass back button is actionable")
+        try await eventually("glass back button returns home") { try currentWindow() == nil && popover.isShown }
+        print("PASSED: independent home actions, settings selection, neutral focus and return through glass controls")
+
         for (name, open) in routes {
             latchStatusButton()
             open()

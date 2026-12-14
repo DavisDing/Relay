@@ -18,7 +18,7 @@ struct SettingsAccountsPage: View {
 
     var body: some View {
         let accounts = managedAccounts
-        return SettingsPageScroll {
+        let list = SettingsPageScroll {
             SettingsSection("账号顺序与管理") {
                 SettingsHint("排序立即保存。首页置顶优先，网关子账户跟随网关。")
 
@@ -68,7 +68,10 @@ struct SettingsAccountsPage: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // The translucent action row needs its own space: never scroll labels
+        // underneath it or add a second glass layer to hide them.
+        return VStack(spacing: 0) {
+            list
             if !selected.isEmpty {
                 HStack(spacing: 0) {
                     batchAction("隐藏", icon: "eye.slash") { applyBatch(hidden: true) }
@@ -77,7 +80,7 @@ struct SettingsAccountsPage: View {
                     batchAction("启用", icon: "play.circle") { applyBatch(enabled: true) }
                 }
                 .padding(4)
-                .relayFloatingBarSurface()
+                .relayContentSurface(cornerRadius: RelayVisualStyle.panelCornerRadius)
                 .padding(8)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
