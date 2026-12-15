@@ -36,6 +36,38 @@ struct WindowNavigationContractChecks {
         }
     }
 
+    // AppKit can route clicks through a transparent pixel before NSView.hitTest
+    // or any SwiftUI action runs. Check the actual mouse-down target first.
+    @MainActor static func checkPanelClicks(_ window: NSWindow, _ name: String) async throws {
+        let size = window.frame.size
+        let blank = NSPoint(x: size.width / 2, y: size.height - 22)
+        let inside = [blank, NSPoint(x: 6, y: size.height / 2),
+                      NSPoint(x: size.width / 2, y: size.height / 2),
+                      NSPoint(x: size.width - 6, y: size.height / 2),
+                      NSPoint(x: size.width / 2, y: 6)]
+        func targetsPanel(_ point: NSPoint) -> Bool {
+            NSWindow.windowNumber(at: window.convertPoint(toScreen: point),
+                                  belowWindowWithWindowNumber: 0) == window.windowNumber
+        }
+        try await eventually("\(name) receives clicks on its header, margins, body and footer") {
+            window.isKeyWindow && inside.allSatisfy(targetsPanel)
+        }
+        try check(!targetsPanel(NSPoint(x: 1, y: 1)), "\(name) keeps its transparent corner outside")
+
+        // Only post to this test application. Never click another app or the desktop.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: blank, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: type == .leftMouseDown ? 1 : 0
+            ) else { throw NavigationCheckFailure(message: "Cannot create \(name) click") }
+            NSApp.postEvent(event, atStart: false)
+        }
+        try await settle()
+        try check(window.isVisible && window.isKeyWindow, "Clicking inside \(name) keeps the panel open")
+        print("PASSED: \(name) glass hit targets and internal left click")
+    }
+
     // SwiftUI's virtual elements expose the public AX selectors but need
     // not conform to the full AppKit NSAccessibilityProtocol.
     @MainActor static func children(of element: AnyObject) -> [Any] {
@@ -188,6 +220,20 @@ struct WindowNavigationContractChecks {
             home.firstResponder is RelayInitialFocusView
         }
 
+        // Cover every panel independently of SwiftUI's accessibility tree.
+        try await checkPanelClicks(home, "home")
+        for (name, open) in routes {
+            open()
+            guard let panel = try currentWindow() else {
+                throw NavigationCheckFailure(message: "No \(name) panel for click checks")
+            }
+            try await checkPanelClicks(panel, name)
+            panel.close()
+            try await eventually("closing \(name) after click checks returns home") {
+                try currentWindow() == nil && home.isVisible
+            }
+        }
+
         // The glass panel must not absorb clicks or merge its controls into one AX element.
         try await eventually("independent home glass controls") {
             let labels = accessibleText(in: host.view)
@@ -275,6 +321,13 @@ struct WindowNavigationContractChecks {
             gate?.confirmDiscard = { _ in prompts += 1; return allowDiscard }
             try editText("Unsaved audit fixture", in: input, window: window)
             try await settle()
+            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+            try await eventually("focus loss hides \(name) without closing it") { !window.isVisible }
+            controller.toggle()
+            try await eventually("restoring \(name) keeps the draft") {
+                try currentWindow() === window && window.isVisible && input.stringValue == "Unsaved audit fixture"
+            }
+            try check(prompts == 0, "Focus loss never prompts to discard \(name)")
             window.performClose(nil)
             try check(prompts == 1 && (try currentWindow()) === window, "Dirty \(name) rejects native close without discard")
             let owner: NSWindowController? = try field("auxiliaryWindowController", in: controller)

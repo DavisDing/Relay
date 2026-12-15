@@ -108,15 +108,14 @@ private struct RelayPanelSurface: ViewModifier {
         let solid = reduceTransparency || contrast == .increased
         content
             .background {
-                // Keep glass out of the control hierarchy. The thin blur diffuses
-                // text in other windows that would read through Clear alone.
+                // Empty space must still hit this window. Keep the glass behind
+                // the controls, but let it receive pointer events inside the shape.
                 if solid {
                     shape.fill(Color(nsColor: .windowBackgroundColor))
                 } else {
                     shape.fill(scheme == .dark ? Color.black.opacity(0.38) : Color.white.opacity(0.12))
                         .glassEffect(.clear, in: shape)
                         .background(.ultraThinMaterial, in: shape)
-                        .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
