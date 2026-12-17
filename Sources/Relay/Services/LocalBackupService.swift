@@ -50,9 +50,7 @@ struct BackupMigrationIO {
 public actor LocalBackupService {
     public static let retentionCount = 5
     public static let shared = LocalBackupService()
-    static let bookmarkPreferenceKey = "relay.localBackupDirectoryBookmark"
-    private static let selectionPreferenceKey = "relay.localBackupSelection"
-    private static let pathPreferenceKey = "relay.localBackupDirectoryPath"
+    static let pathPreferenceKey = "relay.localBackupDirectoryPath"
     public private(set) var directoryURL: URL
     private let defaultDirectoryURL: URL
     private let credentialDirectoryURL: URL
@@ -88,23 +86,14 @@ public actor LocalBackupService {
             do { return try JSONDecoder().decode(DirectorySelection.self, from: bytes) }
             catch { throw BackupDirectoryError.bookmarkUnavailable }
         }
-        if let bytes = preferences?.data(forKey: Self.selectionPreferenceKey) {
-            do { return try JSONDecoder().decode(DirectorySelection.self, from: bytes) }
-            catch { throw BackupDirectoryError.bookmarkUnavailable }
-        }
-        let stored = preferences?.object(forKey: Self.bookmarkPreferenceKey)
-        if stored != nil && !(stored is Data) { throw BackupDirectoryError.bookmarkUnavailable }
-        return DirectorySelection(bookmark: stored as? Data, path: preferences?.string(forKey: Self.pathPreferenceKey))
+        // A path alone allows reauthorization, never access or a silent reset.
+        return DirectorySelection(bookmark: nil, path: preferences?.string(forKey: Self.pathPreferenceKey))
     }
     private func persistSelection(bookmark: Data?, path: String?) throws {
-        // The owner-private atomic file is the durable commit marker. Defaults
-        // are compatibility hints and cannot be trusted after a forced exit.
+        // Only the private atomic file commits the selection and its grant.
         let bytes = try JSONEncoder().encode(DirectorySelection(bookmark: bookmark, path: path))
         try PrivateFileWriter.write(bytes, to: selectionURL)
         guard let preferences else { return }
-        preferences.set(bytes, forKey: Self.selectionPreferenceKey)
-        if let bookmark { preferences.set(bookmark, forKey: Self.bookmarkPreferenceKey) }
-        else { preferences.removeObject(forKey: Self.bookmarkPreferenceKey) }
         if let path { preferences.set(path, forKey: Self.pathPreferenceKey) }
         else { preferences.removeObject(forKey: Self.pathPreferenceKey) }
     }
@@ -152,7 +141,6 @@ public actor LocalBackupService {
         return try withDirectory { source in
             try migrate(from: source, to: child) {
                 try persistSelection(bookmark: bookmark, path: parent.path)
-                if preferences == nil { fixtureParent = parent }
                 directoryURL = child
             }
         }
@@ -165,7 +153,6 @@ public actor LocalBackupService {
         return try withDirectory { source in
             try migrate(from: source, to: defaultDirectoryURL) {
                 try persistSelection(bookmark: nil, path: nil)
-                fixtureParent = nil
                 directoryURL = defaultDirectoryURL
             }
         }
@@ -305,8 +292,6 @@ public actor LocalBackupService {
         return try retryPendingMigration()
     }
 
-    private var fixtureParent: URL?
-
     @discardableResult
     public func create(_ data: RelaySyncData, at date: Date = Date()) throws -> LocalBackupEntry {
         try withDirectory { directory in try createInDirectory(data, at: date, directory: directory) }
@@ -343,15 +328,11 @@ public actor LocalBackupService {
     }
 
     private func withDirectory<T>(_ action: (URL) throws -> T) throws -> T {
-        let parent: URL?
         let saved = try selection()
         if let bytes = saved.bookmark {
+            let parent: URL
             do { parent = try codec.decode(bytes) }
             catch { throw BackupDirectoryError.bookmarkUnavailable }
-        } else {
-            parent = fixtureParent
-        }
-        if let parent {
             let started = parent.startAccessingSecurityScopedResource()
             defer { if started { parent.stopAccessingSecurityScopedResource() } }
             try validateParent(parent)

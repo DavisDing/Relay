@@ -7,10 +7,12 @@ enum SyncMerge {
         guard local.schemaVersion == RelaySyncData.currentSchemaVersion,
               remote.schemaVersion == RelaySyncData.currentSchemaVersion,
               local.settings.schemaVersion == RelaySettings.currentSchemaVersion,
-              local.hasValidThresholds, remote.hasValidThresholds,
-              RelaySettings.refreshIntervalRange.contains(local.settings.refreshIntervalSeconds),
-              RelaySettings.refreshIntervalRange.contains(remote.settings.refreshIntervalSeconds),
               remote.settings.schemaVersion == RelaySettings.currentSchemaVersion else {
+            throw LocalRepositoryError.unsupportedVersion
+        }
+        guard local.hasValidThresholds, remote.hasValidThresholds,
+              RelaySettings.refreshIntervalRange.contains(local.settings.refreshIntervalSeconds),
+              RelaySettings.refreshIntervalRange.contains(remote.settings.refreshIntervalSeconds) else {
             throw LocalRepositoryError.corruptData
         }
         let tombstones = local.deletedAccountIDs.merging(remote.deletedAccountIDs, uniquingKeysWith: max)

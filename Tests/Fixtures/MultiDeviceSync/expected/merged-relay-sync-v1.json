@@ -12,7 +12,9 @@
       "lowBalanceThreshold": 20,
       "sortOrder": 1,
       "createdAt": "2026-09-18T08:00:00Z",
-      "updatedAt": "2026-09-20T07:00:00Z"
+      "updatedAt": "2026-09-20T07:00:00Z",
+      "isHidden": false,
+      "isPinned": false
     },
     {
       "id": "33333333-3333-4333-8333-333333333333",
@@ -24,7 +26,9 @@
       "lowBalanceThreshold": 20,
       "sortOrder": 2,
       "createdAt": "2026-09-18T08:00:00Z",
-      "updatedAt": "2026-09-20T07:30:00Z"
+      "updatedAt": "2026-09-20T07:30:00Z",
+      "isHidden": false,
+      "isPinned": false
     }
   ],
   "snapshots": [],
@@ -37,9 +41,11 @@
     "baseCurrency": "CNY",
     "defaultLowBalanceThreshold": 25,
     "historyRetention": "forever",
-    "iCloudFileSyncEnabled": false
+    "iCloudFileSyncEnabled": false,
+    "rateRefreshInterval": "weekly"
   },
-  "deletedAccountIDs": {
-    "11111111-1111-4111-8111-111111111111": "2026-09-20T08:00:00Z"
-  }
+  "deletedAccountIDs": [
+    "11111111-1111-4111-8111-111111111111",
+    "2026-09-20T08:00:00Z"
+  ]
 }

@@ -183,9 +183,7 @@ private struct RelayPreviewGallery: View {
         case "账户详情":
             if let id = selectedAccountID ?? store.accounts.first?.id {
                 AccountDetailContainerView(store: store, accountID: id,
-                    onClose: { page = "首页" }, onSubAccountAction: { _, _, _ in
-                        throw ProviderError.unsupportedProvider
-                    })
+                    onClose: { page = "首页" })
             }
         case "设置":
             SettingsWindowView(initialSettings: store.settings, store: store, onClose: { page = "首页" })

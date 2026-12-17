@@ -31,6 +31,33 @@ enum DataTransferChecks {
         let preview = try DataTransferService.previewConfiguration(config, existingAccountIDs: [account.id])
         try check(preview.addedAccountCount == 1 && preview.updatedAccountCount == 1, "Config preview distinguishes additions and updates")
         try check(preview.archive.accounts.first?.credentialReference == account.id.uuidString, "Decoded reference is account identity only")
+        for bytes in [config, try DataTransferService.exportBackup(data)] {
+            var payload = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+            var settings = payload["settings"] as! [String: Any]
+            func validate() throws {
+                let input = try JSONSerialization.data(withJSONObject: payload)
+                if payload["format"] != nil {
+                    _ = try DataTransferService.previewConfiguration(input, existingAccountIDs: [])
+                } else {
+                    _ = try DataTransferService.decodeBackup(input)
+                }
+            }
+            for version in [0, 2] {
+                settings["schemaVersion"] = version
+                payload["settings"] = settings
+                do {
+                    try validate()
+                    throw DataTransferCheckFailure(description: "Unsupported settings version accepted")
+                } catch DataTransferError.unsupportedVersion {}
+            }
+            settings["schemaVersion"] = RelaySettings.currentSchemaVersion
+            settings.removeValue(forKey: "rateRefreshInterval")
+            payload["settings"] = settings
+            do {
+                try validate()
+                throw DataTransferCheckFailure(description: "Incomplete settings accepted")
+            } catch DataTransferError.invalidFormat {}
+        }
         var object = try JSONSerialization.jsonObject(with: config) as! [String: Any]
         object["token"] = "unacceptable"
         try rejects({ _ = try DataTransferService.previewConfiguration(JSONSerialization.data(withJSONObject: object), existingAccountIDs: []) }, "Sensitive root fields rejected")
@@ -142,7 +169,7 @@ enum DataTransferChecks {
         try check(oldEntries.count == 2, "Moving back preserves both backups")
         try await service.resetDirectory()
         let reset = try await service.list()
-        try check(reset.count == 2 && defaults.object(forKey: LocalBackupService.bookmarkPreferenceKey) == nil,
+        try check(reset.count == 2 && defaults.object(forKey: LocalBackupService.pathPreferenceKey) == nil,
                   "Reset moves backups to default and clears local preference")
         do { try await service.selectDirectory(credentials); throw DataTransferCheckFailure(description: "Credential directory accepted") }
         catch BackupDirectoryError.credentialDirectory {}
@@ -157,12 +184,15 @@ enum DataTransferChecks {
         try Data("existing file".utf8).write(to: blockedParent.appendingPathComponent("RelayBackups"))
         do { try await service.selectDirectory(blockedParent); throw DataTransferCheckFailure(description: "Invalid child accepted") }
         catch BackupDirectoryError.invalidDirectory {}
-        try check(defaults.object(forKey: LocalBackupService.bookmarkPreferenceKey) == nil, "Invalid selection does not persist")
+        try check(defaults.object(forKey: LocalBackupService.pathPreferenceKey) == nil, "Invalid selection does not persist")
         try await service.selectDirectory(firstParent)
-        try manager.removeItem(at: fallback.appendingPathComponent(".relay-backup-selection.json"))
-        defaults.removeObject(forKey: "relay.localBackupSelection")
-        defaults.set(Data("broken".utf8), forKey: LocalBackupService.bookmarkPreferenceKey)
-        do { _ = try await service.list(); throw DataTransferCheckFailure(description: "Broken bookmark fell back silently") }
+        let selection = fallback.appendingPathComponent(".relay-backup-selection.json")
+        try check(defaults.object(forKey: "relay.localBackupSelection") == nil &&
+                  defaults.object(forKey: "relay.localBackupDirectoryBookmark") == nil, "Bookmark stays in the private file")
+        defaults.set(try Data(contentsOf: selection), forKey: "relay.localBackupSelection")
+        defaults.set(try fixtureCodec.encode(firstParent), forKey: "relay.localBackupDirectoryBookmark")
+        try manager.removeItem(at: selection)
+        do { _ = try await service.list(); throw DataTransferCheckFailure(description: "Missing selection reused a preference bookmark") }
         catch BackupDirectoryError.bookmarkUnavailable {}
         do { _ = try await service.resetDirectory(); throw DataTransferCheckFailure(description: "Broken source reset silently ignored migration") }
         catch BackupDirectoryError.bookmarkUnavailable {}

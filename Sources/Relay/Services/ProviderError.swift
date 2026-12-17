@@ -16,12 +16,11 @@ public enum ProviderError: Error, Sendable, Equatable, LocalizedError {
     case missingRate
     case unsupportedProvider
     case wrongService
-    case subAccountNotFound
 
     public var errorDescription: String? {
         switch self {
         case .invalidBaseURL: return "站点地址无效。"
-        case .insecureBaseURL: return "仅允许使用 HTTPS 站点。"
+        case .insecureBaseURL: return "仅允许使用 HTTPS 站点；workbuddy2api 仅允许本机回环 HTTP。"
         case .invalidCredential: return "凭据不能为空。"
         case .missingPipioUserID: return "Pipio-User 为必填项。"
         case .invalidPipioUserID: return "Pipio-User 必须是正整数。"
@@ -35,7 +34,6 @@ public enum ProviderError: Error, Sendable, Equatable, LocalizedError {
         case .missingRate: return "账户缺少可靠的汇率或配额换算参数。"
         case .unsupportedProvider: return "当前供应商暂未实现。"
         case .wrongService: return "目标站点不是 WordBuddy2Api 网关。"
-        case .subAccountNotFound: return "网关中找不到此内部账号，请刷新后重试。"
         }
     }
 }

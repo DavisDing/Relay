@@ -15,12 +15,25 @@ enum FeaturePersistenceChecks {
         let account = AccountConfiguration(displayName: "fixture", providerKind: .pipio,
             siteOrigin: URL(string: "https://example.invalid")!, credentialReference: "local-reference",
             monthlyBudget: MoneyValue(amount: 100, currency: .usd), groupName: "work", isPinned: true)
-        var old = try JSONSerialization.jsonObject(with: encoder.encode(account)) as! [String: Any]
-        old.removeValue(forKey: "monthlyBudget")
-        old.removeValue(forKey: "groupName")
-        old.removeValue(forKey: "isPinned")
-        let legacy = try decoder.decode(AccountConfiguration.self, from: JSONSerialization.data(withJSONObject: old))
-        try require(legacy.monthlyBudget == nil && legacy.groupName == nil && !legacy.isPinned, "old JSON defaults")
+        var optional = account
+        optional.monthlyBudget = nil
+        optional.groupName = nil
+        optional.lowBalanceThreshold = nil
+        let bytes = try encoder.encode(optional)
+        let decoded = try decoder.decode(AccountConfiguration.self, from: bytes)
+        try require(decoded.monthlyBudget == nil && decoded.groupName == nil && decoded.lowBalanceThreshold == nil
+                    && decoded.isPinned, "Optional account fields remain unset")
+        let fields = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        for key in ["isEnabled", "isHidden", "isPinned", "sortOrder", "createdAt", "updatedAt"] {
+            var incomplete = fields
+            incomplete.removeValue(forKey: key)
+            do {
+                _ = try decoder.decode(AccountConfiguration.self, from: JSONSerialization.data(withJSONObject: incomplete))
+                throw Failure(message: "Account accepted without \(key)")
+            } catch DecodingError.keyNotFound(let missing, _) {
+                try require(missing.stringValue == key, "Wrong missing account field")
+            }
+        }
         let sanitized = RelaySyncDataSafety.sanitized(RelaySyncData(accounts: [account], snapshots: [], dailyUsage: [], settings: RelaySettings()))
         try require(sanitized.accounts[0].credentialReference == account.id.uuidString, "credential reference sanitized")
         try require(sanitized.accounts[0].monthlyBudget == account.monthlyBudget && sanitized.accounts[0].groupName == "work" && sanitized.accounts[0].isPinned, "preferences survive sync projection")

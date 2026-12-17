@@ -222,7 +222,7 @@ struct RegressionChecks {
         try await manualExchangeRates(root)
         print("PASSED: manual FX validation, offline totals, isolation, rollback, persistence and sync")
         try mergeRules()
-        print("PASSED: deterministic merge, timestamp ties and legacy JSON")
+        print("PASSED: deterministic merge, timestamp ties and optional settings timestamps")
         try fileExchange(root)
         print("PASSED: two-device exchange, deletion and damaged file protection")
         try presentation()
@@ -261,7 +261,13 @@ struct RegressionChecks {
         let retained = try await reopened.read(reference: "existing")
         try check(retained == placeholder, "later success must not commit earlier failed change")
 
-        for (index, bytes) in [Data("not-json".utf8), Data("{\"schemaVersion\":999,\"values\":{}}".utf8)].enumerated() {
+        let invalidFiles = [
+            Data("not-json".utf8),
+            Data(#"{"schemaVersion":999,"values":{}}"#.utf8),
+            Data(#"{"schemaVersion":1,"values":{"existing":{"schemaVersion":1,"secret":"fixture"}}}"#.utf8),
+            Data(#"{"schemaVersion":1,"values":{"existing":{"schemaVersion":3,"secret":"fixture"}}}"#.utf8)
+        ]
+        for (index, bytes) in invalidFiles.enumerated() {
             let damagedURL = root.appendingPathComponent("damaged-\(index)/credentials.json")
             try manager.createDirectory(at: damagedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try bytes.write(to: damagedURL)
@@ -323,11 +329,11 @@ struct RegressionChecks {
         try check(try refreshedRepository.dailyUsage(accountID: a.id, limit: nil) == [refreshedUsage], "atomic refresh history survives reopening")
         let mode = try manager.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
         try check(mode?.intValue == 0o600, "repository file permissions")
-        var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-        legacy.removeValue(forKey: "settingsUpdatedAt")
-        try JSONSerialization.data(withJSONObject: legacy).write(to: url)
-        let legacyRepo = try FileLocalRepository(fileURL: url)
-        try check(try legacyRepo.account(id: a.id) != nil, "legacy local JSON remains readable")
+        var currentWithoutOptionalTimestamp = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        currentWithoutOptionalTimestamp.removeValue(forKey: "settingsUpdatedAt")
+        try JSONSerialization.data(withJSONObject: currentWithoutOptionalTimestamp).write(to: url)
+        let reopenedWithoutTimestamp = try FileLocalRepository(fileURL: url)
+        try check(try reopenedWithoutTimestamp.account(id: a.id) != nil, "Optional settings timestamp may be absent")
     }
 
     @MainActor static func atomicRefreshTransactions(_ root: URL) async throws {
@@ -497,13 +503,6 @@ struct RegressionChecks {
         var hidden = saved
         hidden.isHidden = true
         try check(RelaySyncDataSafety.sanitized(RelaySyncData(accounts: [hidden], snapshots: [], dailyUsage: [], settings: RelaySettings())).accounts.first?.isHidden == true, "safe sync projection retains hidden preference")
-        // Decode a record written before this optional field existed.
-        var oldObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as! [String: Any]
-        oldObject.removeValue(forKey: "manualUSDToCNY")
-        let old = try JSONDecoder().decode(AccountConfiguration.self, from: JSONSerialization.data(withJSONObject: oldObject))
-        oldObject.removeValue(forKey: "isHidden")
-        let legacy = try JSONDecoder().decode(AccountConfiguration.self, from: JSONSerialization.data(withJSONObject: oldObject))
-        try check(old.manualUSDToCNY == nil && old.id == saved.id && !legacy.isHidden, "legacy account JSON remains readable with hidden default")
         try disk.upsertAccount(try repo.account(id: a.id)!)
         try imported.mergeSyncData(try decoded(encoded(RelaySyncDataSafety.sanitized(disk.syncData()))))
         try check(try imported.account(id: a.id)?.manualUSDToCNY == nil, "newer clear synchronizes automatic mode")
@@ -594,8 +593,7 @@ struct RegressionChecks {
         let history2 = RelaySyncData(accounts: [a], snapshots: [newerSnapshot], dailyUsage: [newUsage], settings: RelaySettings())
         let history = try SyncMerge.merge(history2, history1)
         try check(history.snapshots == [newerSnapshot] && history.dailyUsage == [newUsage], "old snapshot/history must not overwrite newer records")
-        let oldJSON = try encoded(left) // Optional field omitted, as in old schema.
-        try check(try decoded(oldJSON).settingsUpdatedAt == nil, "legacy payload without preference timestamp")
+        try check(try decoded(encoded(left)).settingsUpdatedAt == nil, "Optional preference timestamp may be absent")
         try check(try decoded(encoded(prefs)).settingsUpdatedAt == t, "new optional timestamp round trip")
         let invalid = RelaySyncData(schemaVersion: 999, accounts: [], snapshots: [], dailyUsage: [], settings: RelaySettings())
         try rejects("unsupported sync schema") { _ = try SyncMerge.merge(left, invalid) }
@@ -639,7 +637,12 @@ struct RegressionChecks {
         try check(try Data(contentsOf: path) == data, "read-only import must not overwrite shared file")
         let unknown = RelaySyncData(schemaVersion: 999, accounts: [], snapshots: [], dailyUsage: [], settings: RelaySettings())
         let unknownSettings = RelaySyncData(accounts: [], snapshots: [], dailyUsage: [], settings: RelaySettings(schemaVersion: 999))
-        for badData in [Data("broken json".utf8), try encoded(unknown), try encoded(unknownSettings)] {
+        var incomplete = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        var accounts = incomplete["accounts"] as! [[String: Any]]
+        accounts[0].removeValue(forKey: "isEnabled")
+        incomplete["accounts"] = accounts
+        for badData in [Data("broken json".utf8), try encoded(unknown), try encoded(unknownSettings),
+                        try JSONSerialization.data(withJSONObject: incomplete)] {
             try badData.write(to: path)
             let before = try a.fetchAccounts()
             try rejects("corrupt or unsupported sync file") { try FileSyncService.exchange(repository: a, directory: shared, writeBack: true, coordination: FileSyncService.uncoordinatedFixture) }

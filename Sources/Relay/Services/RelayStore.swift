@@ -861,12 +861,6 @@ public final class RelayStore: ObservableObject {
                                     isComplete: excluded.isEmpty, excludedAccountIDs: excluded)
     }
 
-    public func performSubAccountAction(_ action: ProviderSubAccountAction, parentID: UUID, externalID: String) async throws {
-        try requireStorage()
-        try await accountService.performSubAccountAction(parentID: parentID, externalID: externalID, action: action)
-        await refresh(accountID: parentID)
-    }
-
     public func balanceTotal(for kind: ProviderKind) -> DashboardTotal {
         let ids = Set(accounts.filter { $0.kind == kind && $0.isEnabled && !$0.isHidden }.compactMap { UUID(uuidString: $0.id) })
         return DashboardAggregator.balanceTotal(snapshots: snapshots.filter { ids.contains($0.accountID) },

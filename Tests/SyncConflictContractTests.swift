@@ -40,12 +40,29 @@ private func account(_ name: String, id: UUID = UUID(), credentialReference: Str
 struct SyncConflictContractTests {
     @MainActor
     static func main() throws {
+        try checkedInSyncFixtures()
         try sanitizedCandidateNeverSerializesCredentialMaterial()
         try unresolvedConflictRetainsBothSidesUntilDecision()
         try mergeFailureRemainsLocalFirstAndAllowsKeepRemote()
         try unavailableSyncDoesNotBlockLocalState()
         try explicitResolutionPersistsPrimaryWithoutDeletingCandidate()
-        print("SyncConflictContractTests: PASS (5 cases)")
+        print("SyncConflictContractTests: PASS (6 cases)")
+    }
+
+    private static func checkedInSyncFixtures() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/MultiDeviceSync")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        func read(_ path: String) throws -> RelaySyncData {
+            let bytes = try Data(contentsOf: root.appendingPathComponent(path))
+            return try decoder.decode(RelaySyncData.self, from: bytes)
+        }
+        let merged = try SyncMerge.merge(read("local/relay-sync-v1.json"), read("remote/relay-sync-v1.json"))
+        let expected = try read("expected/merged-relay-sync-v1.json")
+        try check(merged == expected, "Fixture expectations must match the Swift merge")
+        _ = try read("conflicts/relay-sync-v1.json")
+        _ = try read("conflicts/relay-sync-v1.json.conflict.json")
     }
 
     private static func candidate(_ source: SyncSource, _ data: RelaySyncData, at date: Date) -> SyncCandidate {

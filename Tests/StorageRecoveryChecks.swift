@@ -62,8 +62,9 @@ enum StorageRecoveryChecks {
         // Restore valid non-secret data externally, then reopen through the same services.
         let account = AccountConfiguration(displayName: "Recovered", providerKind: .pipio,
                                            siteOrigin: URL(string: "https://example.invalid")!)
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(RelaySyncData(accounts: [account], snapshots: [], dailyUsage: [], settings: RelaySettings())).write(to: url)
+        let replacementURL = root.appendingPathComponent("replacement.json")
+        try FileLocalRepository(fileURL: replacementURL).upsertAccount(account)
+        try Data(contentsOf: replacementURL).write(to: url)
         store.retryOpeningStorage()
         try check(store.storageAvailability.isAvailable && store.accounts.first?.name == "Recovered", "Successful complete load restores the projection")
         try check(store.repositoryErrorMessage == nil && store.globalErrorMessage == nil, "Successful retry clears only the storage error")

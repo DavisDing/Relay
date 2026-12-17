@@ -33,7 +33,7 @@ enum BackupMigrationChecks {
         do { _ = try await service.selectDirectory(parent); throw NSError(domain: "failed copy accepted", code: 1) }
         catch Fault.injected {}
         try check(manager.fileExists(atPath: first.fileURL.path) && manager.fileExists(atPath: second.fileURL.path), "Copy failure preserves originals")
-        try check(defaults.object(forKey: LocalBackupService.bookmarkPreferenceKey) == nil, "Copy failure preserves preference")
+        try check(defaults.object(forKey: LocalBackupService.pathPreferenceKey) == nil, "Copy failure preserves preference")
         let files = try manager.contentsOfDirectory(atPath: parent.appendingPathComponent("RelayBackups").path)
         try check(files.isEmpty, "Failed partial copy rolled back")
         let normal = LocalBackupService(directoryURL: source, preferences: defaults, codec: codec, credentialDirectoryURL: credentials)

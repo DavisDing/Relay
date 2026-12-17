@@ -47,13 +47,14 @@ RelayStore / AccountService / RefreshScheduler / RefreshCoordinator
 - Pipio 的管理地址和模型 API 地址分开规范化：`https://pipio.io/api` 与 `https://pipio.io/v1`。管理令牌和数值 `Pipio-User` 分开保存和发送。当前适配器要求新版直接金额配置：`display_in_currency=true`、`custom_currency_symbol=¥`、`payment_settlement_currency=CNY` 和有效的 `custom_currency_exchange_rate`；旧 USD 字段不再作为回退。
 - Pipio 今日消费使用看板数据；模型和 Token 等可选指标缺失时保持未知。历史补齐只处理今天以前的 7/30 日范围。
 - DeepSeek 余额固定使用官方 `GET https://api.deepseek.com/user/balance`。平台历史用量只在用户手动提供 `userToken` 时访问网页内部接口；应用不读取浏览器 Cookie。
-- workbuddy2api 读取网关状态、子账户积分和可选统计，并提供已经存在的子账户启停请求入口。远端启停与本机 loopback HTTP 的产品边界见 REQUIREMENT 的 `NEEDS_CONFIRMATION`。
-- workbuddy2api 子账户按 `consecutive_fails` 判定当前调用失败，不由网关 `healthy` 或同步成功推定正常；历史 `last_err`/`err_total` 不代表当前失败。可选计数随子账户快照保存，旧数据兼容；首页、详情和辅助提示共用状态投影，不保存原始 `last_err`。
+- workbuddy2api 的产品边界是只读监控，读取网关状态、子账户积分和可选统计，不提供子账户远端启停。Relay 自身账户启用/停用只控制本机采集和列表投影。
+- workbuddy2api 子账户按 `consecutive_fails` 判定当前调用失败，不由网关 `healthy` 或同步成功推定正常；历史 `last_err`/`err_total` 不代表当前失败。网关未提供连续失败次数时按未知保存。首页、详情和辅助提示共用状态投影，不保存原始 `last_err`。
 - 汇率与额度换算按账户隔离；没有可靠换算值时禁止跨币种汇总。
 
 ### 数据、同步和迁移
 
-- 日消费记录保存可选日模型聚合，旧记录 nil 为未知；Pipio 回填取同日看板，DeepSeek 按平台日/模型桶归集，今日快照模型使用当天数据。
+- 日消费记录保存可选日模型聚合，nil 为未知，空数组为已知无模型；Pipio 回填取同日看板，DeepSeek 按平台日/模型桶归集，今日快照模型使用当天数据。
+- 本地库、设置、同步、配置、备份和凭据均校验当前版本和必填字段，缺项不自动补值。只有文件不存在时才初始化空库。
 - 本地 JSON 写入使用候选状态和原子替换；刷新、历史批量提交、导入和恢复失败不得落半批。
 - iCloud 同步只包含账户元数据、设置、日/模型聚合和删除 tombstone。同步合并按稳定记录 ID、更新时间和 tombstone 处理，冲突副本保留并提示；本地数据优先可用。
 - 导入导出：CSV 只导出日消费，保留原币种和未知状态；配置 JSON 只包含非秘密账户配置和设置，导入前预览并校验。
@@ -63,7 +64,7 @@ RelayStore / AccountService / RefreshScheduler / RefreshCoordinator
 
 ### 恢复与使用反馈
 
-- 备份搬移清单、授权与阶段仅留本机，未完成时保留有效文件，支持显式重试；完成前不执行五代裁剪。
+- 备份目录授权仅从私有的 `.relay-backup-selection.json` 读取。仅剩路径时需重新授权。备份搬移清单、授权与阶段仅留本机，未完成时保留有效文件，支持显式重试；完成前不执行五代裁剪。
 - 首页点击“今日总消耗”卡片打开当日/月度及分组已记录消费总览，读取全部已保留历史后筛选本月和上月，按原币/供应商日历统计覆盖，已结束自然日的完整可比同期数据才显示环比。
 - 系统通知授权与测试集中在设置「快捷键」页；低余额/月预算业务开关仍在「常规」/「数据」。测试不占真实去重，提交失败可见。
 - 关于页支持白名单脱敏诊断预览及主动导出，无账号名、ID、站点、路径、原始错误或凭据，不上传。
@@ -83,7 +84,7 @@ RelayStore / AccountService / RefreshScheduler / RefreshCoordinator
 
 ## 安全和发布边界
 
-- Pipio/DeepSeek 地址校验要求 HTTPS；workbuddy2api 另允许本机 loopback HTTP（localhost/127.0.0.1/::1），与原 HTTPS 需求的例外边界见 REQUIREMENT；跨 origin 不转发认证头属于安全要求，供应商请求使用独立同来源重定向 delegate，拒绝跨站/端口/降级/方法改变，真实请求仍需验收。`UpdateService` 已有独立的下载重定向白名单和 SHA-256 校验，不据此推定供应商请求使用同一策略。
+- Pipio/DeepSeek 地址校验要求 HTTPS；workbuddy2api 仅允许本机 loopback HTTP（`localhost`/`127.0.0.1`/`::1`），其他 HTTP 地址拒绝。跨 origin 不转发认证头属于安全要求，供应商请求使用独立同来源重定向 delegate，拒绝跨站/端口/降级/方法改变，真实请求仍需验收。`UpdateService` 已有独立的下载重定向白名单和 SHA-256 校验，不据此推定供应商请求使用同一策略。
 - 日志、诊断、同步、导出和备份不得出现 Authorization、Token、Cookie、Pipio 用户 ID 或 DeepSeek `userToken`。
 - 当前发布路线是 GitHub Releases、ad-hoc 签名和手动安装；不把 Developer ID、公证或 App Store 作为前提。SHA-256 只证明下载完整性，不证明发布者身份。
 - 当前工程只有 SwiftPM 可执行目标和手工 app 打包入口，没有 WidgetKit extension target。
@@ -121,11 +122,11 @@ git diff --check
 ## 已确认的默认值与系统能力
 
 - 自动刷新默认 5 分钟，当前设置按分钟输入，最少 1 分钟；不再描述为固定四档选择器。
-- 额度/汇率自动刷新默认每 7 天，可选每天、每周、每月、仅手动，在设置「数据」页保存；请求调度与已有值的有效期分开，失败不改写旧有效期或污染原币快照 freshness。仅手动保留有效期，新值/旧 USD 无期限值按默认一周保护。旧 JSON 缺字段默认每周，非秘密设置沿用同步和备份。手动 USD→CNY 按账户保存，不能修改 `quota_per_unit`。
+- 额度/汇率自动刷新默认每 7 天，可选每天、每周、每月、仅手动，在设置「数据」页保存；请求调度与已有值的有效期分开，失败不改写旧有效期或污染原币快照 freshness。仅手动模式保留已有有效期，新请求未返回期限时写入一周期限。已缓存的自动 USD 汇率无期限时按过期处理。刷新周期是必填设置，随非秘密数据同步和备份。手动 USD→CNY 按账户保存，不能修改 `quota_per_unit`。
 - 历史默认 1 年，当前选项为一月、半年、一年、永久；低余额默认阈值 20，未知余额不提醒。
 - 菜单栏使用系统单色闪电，仅显示可核实今日消费数字；固定宽度为 70pt，未知消费只保留入口图标。
 - `RelayVisualStyle` 仅在页面/工具栏使用 `regularMaterial`，卡片用系统正文背景，嵌套状态用低对比中性色，避免多层透明降低可读性。
-- `RelayVisualStyle` 管理首页/添加/设置 320×480、详情 350×500、编辑 320×480。默认按钮 26pt、图标 24pt、输入 28pt；首页主金额 32pt，在左半区居中，右侧显示真实趋势；详情采用已确认的驾驶舱：32pt 主消费及较昨日变化、右侧真实月预算环、下排居中的余额/月消费整合为同一仪表区，其后单个 7 日趋势、同行请求/Token 与紧凑五列模型表；排序/Top 5 菜单、预算及子账户管理折叠区保留。预算环复用 `BudgetService.progress` 的供应商日历/月份/币种检查，缺失不伪造进度。首页概览继续使用 `RelaySpendSparkline`，缺日断开、曲线与淡渐变填充、末点强调，隐藏首页金额同时隐藏概览。按钮按下即时反馈、释放无回弹；站点展开使用可打断弹簧，减少动态效果禁用位移/缩放。减少透明度和增强对比度使用实色与明确边框。实际图形会话验收仍需单独执行。
+- `RelayVisualStyle` 管理首页/添加/设置 320×480、详情 350×500、编辑 320×480。默认按钮 26pt、图标 24pt、输入 28pt；首页主金额 32pt，在左半区居中，右侧显示真实趋势；详情采用已确认的驾驶舱：32pt 主消费及较昨日变化、右侧真实月预算环、下排居中的余额/月消费整合为同一仪表区，其后单个 7 日趋势、同行请求/Token 与紧凑五列模型表；排序/Top 5 菜单、预算及子账户只读状态折叠区保留。预算环复用 `BudgetService.progress` 的供应商日历/月份/币种检查，缺失不伪造进度。首页概览继续使用 `RelaySpendSparkline`，缺日断开、曲线与淡渐变填充、末点强调，隐藏首页金额同时隐藏概览。按钮按下即时反馈、释放无回弹；站点展开使用可打断弹簧，减少动态效果禁用位移/缩放。减少透明度和增强对比度使用实色与明确边框。实际图形会话验收仍需单独执行。
 - 首页站点和展开账户的右侧显示余额，左侧第二行显示今日消耗；右侧金额与独立积分按 1000 进制缩写、固定两位小数。站点汇总复用全局汇率与完整性规则；首页底部不再显示“管理”，从右上角设置进入。详情身份按账户名、供应商两行展示。
 - 快捷键仅支持“显示/隐藏面板”和“刷新全部账户”，由 `GlobalShortcutService` 封装 Carbon `RegisterEventHotKey`，可分别留空；登录项使用 `SMAppService.mainApp`，需要实际应用包/系统环境证据。
 - 更新、打包流程分别见 `UpdateService`、[CI 与发布说明](CI_RELEASE.md)；workflow 存在不等于当前提交已发布。

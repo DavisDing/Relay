@@ -262,7 +262,7 @@ enum AccountDetailRefreshChecks {
         try check(try requireDetail(store, second.id.uuidString).cumulativeModelUsages?.isEmpty == true,
                   "Gateway epochs and model lists stay isolated")
         try check(DailyModelUsageService.models(accountID: first.id, provider: .workbuddy2api, day: now,
-                      records: [], snapshot: try repository.snapshot(accountID: first.id)) == nil,
+                      records: []) == nil,
                   "Cumulative models never become daily model details")
     }
 

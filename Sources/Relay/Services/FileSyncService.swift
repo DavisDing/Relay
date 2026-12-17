@@ -411,7 +411,8 @@ public enum FileSyncService {
     private static func decode(_ data: Data) throws -> RelaySyncData {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(RelaySyncData.self, from: data)
+        do { return try decoder.decode(RelaySyncData.self, from: data) }
+        catch is RelaySettings.UnsupportedVersion { throw FileSyncError.unsupportedVersion }
     }
 
 }

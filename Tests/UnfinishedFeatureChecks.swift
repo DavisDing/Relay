@@ -63,10 +63,10 @@ enum UnfinishedFeatureChecks {
 
     static func run() async throws {
         try projections()
-        try compatibility()
+        try settingsPersistence()
         try await rates()
         try await cancellation()
-        print("PASSED: full-month overview, stale totals, provider date boundaries, daily selection, token completeness, rate preference compatibility/scheduling and cancelled form compensation")
+        print("PASSED: full-month overview, stale totals, provider date boundaries, daily selection, token completeness, rate preference persistence/scheduling and cancelled form compensation")
     }
 
     private static func projections() throws {
@@ -127,9 +127,9 @@ enum UnfinishedFeatureChecks {
             currency: .cny, now: end, calendar: local)
         let selection = points.first { $0.id == daily.id }!
         try check(points.count == 7 && selection.day == selectedDay, "Trend carries the exact provider date rather than a display label")
-        try check(DailyModelUsageService.models(accountID: account.id, provider: .deepseek, day: selection.day!, records: records, snapshot: nil) == [model], "Selecting a point resolves that day's models")
+        try check(DailyModelUsageService.models(accountID: account.id, provider: .deepseek, day: selection.day!, records: records) == [model], "Selecting a point resolves that day's models")
         let absentDay = calendar.startOfDay(for: end)
-        try check(DailyModelUsageService.models(accountID: account.id, provider: .deepseek, day: absentDay, records: records, snapshot: snapshot) == nil, "Missing historical models must not use another day/month")
+        try check(DailyModelUsageService.models(accountID: account.id, provider: .deepseek, day: absentDay, records: records) == nil, "Missing historical models stay unavailable")
         try check(DailyModelUsageService.tokenCount(nil) == nil && DailyModelUsageService.tokenCount([]) == 0, "Unknown tokens and known empty list differ")
         let missing = ModelUsageSummary(modelName: "missing", tokenCount: nil, requestCount: nil, spend: nil)
         try check(DailyModelUsageService.tokenCount([model, missing]) == nil, "Partial token metrics cannot claim a total")
@@ -137,13 +137,19 @@ enum UnfinishedFeatureChecks {
         try check(DailyModelUsageService.tokenCount([model, max]) == nil, "Token sum overflow must remain unknown")
     }
 
-    private static func compatibility() throws {
+    private static func settingsPersistence() throws {
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         let settings = RelaySettings(rateRefreshInterval: .monthly)
         var json = try JSONSerialization.jsonObject(with: encoder.encode(settings)) as! [String: Any]
         json.removeValue(forKey: "rateRefreshInterval")
-        let legacy = try decoder.decode(RelaySettings.self, from: JSONSerialization.data(withJSONObject: json))
-        try check(legacy.rateRefreshInterval == .weekly, "Old settings default to weekly")
+        do {
+            _ = try decoder.decode(RelaySettings.self, from: JSONSerialization.data(withJSONObject: json))
+            throw NSError(domain: "UnfinishedFeatureChecks", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Settings without the required rate interval were accepted"])
+        } catch DecodingError.keyNotFound(let missing, _) {
+            try check(missing.stringValue == "rateRefreshInterval", "Missing rate interval must be reported")
+        }
+        try check(RelaySettings().rateRefreshInterval == .weekly, "New settings start with weekly refresh")
         let archive = RelaySyncData(accounts: [], snapshots: [], dailyUsage: [], settings: settings)
         let preview = try DataTransferService.previewConfiguration(DataTransferService.exportConfiguration(archive), existingAccountIDs: [])
         try check(preview.archive.settings.rateRefreshInterval == .monthly, "Rate choice survives configuration export/import whitelist")

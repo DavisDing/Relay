@@ -151,12 +151,12 @@ public struct AccountAddModalView: View {
 
     private var workbuddyFormSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            labeledField("网关地址（本机 HTTP 或远端 HTTPS）", text: $workbuddyBaseURL, placeholder: "http://localhost:7863")
+            labeledField("网关地址（本机回环 HTTP 或远端 HTTPS）", text: $workbuddyBaseURL, placeholder: "http://localhost:7863")
             VStack(alignment: .leading, spacing: 4) {
                 Text("网关 API Key（仅本机保存）").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
                 SecureField("Bearer API Key", text: $workbuddyApiKey).relayFormField().accessibilityLabel("网关 API Key")
             }
-            Text("从 /status 读取内部账号积分；管理操作需要网关启用 admin.enabled。")
+            Text("从 /status 读取内部账号状态和积分；Relay 只进行只读采集。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }

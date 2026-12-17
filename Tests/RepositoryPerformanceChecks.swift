@@ -30,10 +30,10 @@ enum RepositoryPerformanceChecks {
 
     static func run() throws {
         try advisoryBoundaries()
-        try indexedReadsAndCompatibility()
+        try indexedReadsAndSchemaChecks()
         try failedCommitsKeepCommittedState()
         let result = try performanceFixture()
-        print("PASSED: repository diagnostics, indexed history, schema compatibility and atomic failure preservation")
+        print("PASSED: repository diagnostics, indexed history, strict schema validation and atomic failure preservation")
         print(String(format: "Synthetic repository: %d accounts / %d records / %d bytes; load %.2f ms, commit %.2f ms, indexed reads %.2f ms, scan/sort reads %.2f ms",
                      result.accountCount, result.historyCount, result.fileBytes, result.reloadMilliseconds,
                      result.commitMilliseconds, result.indexedReadMilliseconds, result.scanSortReadMilliseconds))
@@ -90,7 +90,7 @@ enum RepositoryPerformanceChecks {
         try check(metrics.advisories == [.fileSize, .perAccountHistory, .reloadDuration, .commitDuration], "Every advisory must be independently observable")
     }
 
-    private static func indexedReadsAndCompatibility() throws {
+    private static func indexedReadsAndSchemaChecks() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("local.json")
@@ -128,7 +128,7 @@ enum RepositoryPerformanceChecks {
         try check(repository.performanceDiagnostics.fileBytes == Data(contentsOf: url).count, "Committed bytes reflect the written JSON")
         let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
         try check(Set(object.keys) == Set(["schemaVersion", "accounts", "snapshots", "dailyUsage", "settings", "deletedAccountIDs"]), "Neither index nor diagnostics may add JSON keys")
-        try check(object["schemaVersion"] as? Int == 2, "Schema version stays unchanged")
+        try check(object["schemaVersion"] as? Int == 2, "Current local schema is written")
         let syncEncoder = JSONEncoder()
         let syncKeys = try JSONSerialization.jsonObject(with: syncEncoder.encode(repository.syncData())) as! [String: Any]
         try check(syncKeys["performanceDiagnostics"] == nil && syncKeys["historyByAccount"] == nil, "Diagnostics must not enter sync encoding")
@@ -150,17 +150,38 @@ enum RepositoryPerformanceChecks {
         try check(try repository.dailyUsage(accountID: a.id, limit: nil).isEmpty, "Retention pruning must remove old indexed records")
         try check(repository.performanceDiagnostics.historyCount == 0, "Pruning refreshes committed counts")
 
-        try Data("{}".utf8).write(to: url)
-        let legacy = try FileLocalRepository(fileURL: url)
-        try check(try legacy.fetchAccounts().isEmpty && legacy.dailyUsage(accountID: a.id, limit: nil).isEmpty, "Legacy JSON defaults remain compatible")
-        for (invalid, expected) in [("{", LocalRepositoryError.corruptData), ("{\"schemaVersion\":3}", .unsupportedVersion)] {
-            try Data(invalid.utf8).write(to: url)
+        func reject(_ bytes: Data, as expected: LocalRepositoryError) throws {
+            try bytes.write(to: url)
             do {
                 _ = try FileLocalRepository(fileURL: url)
-                throw RepositoryPerformanceCheckFailure(description: "Corrupt or future-schema JSON was accepted")
+                throw RepositoryPerformanceCheckFailure(description: "Malformed or noncurrent-schema JSON was accepted")
             } catch let error as LocalRepositoryError {
                 try check(error == expected, "Corruption and unsupported schema must be distinguished")
             }
+            try check(try Data(contentsOf: url) == bytes, "Opening invalid data must preserve the original")
+            if expected == .unsupportedVersion {
+                do {
+                    _ = try FileLocalRepository.recoveryOriginal(at: url)
+                    throw RepositoryPerformanceCheckFailure(description: "Unsupported version allowed corrupt-file recovery")
+                } catch LocalRepositoryError.unsupportedVersion {}
+            }
+        }
+        try reject(Data("{".utf8), as: .corruptData)
+        try reject(Data("{}".utf8), as: .corruptData)
+        for key in ["schemaVersion", "accounts", "snapshots", "dailyUsage", "settings", "deletedAccountIDs"] {
+            var incomplete = object
+            incomplete.removeValue(forKey: key)
+            try reject(JSONSerialization.data(withJSONObject: incomplete), as: .corruptData)
+        }
+        for version in [1, 3] {
+            var invalid = object
+            invalid["schemaVersion"] = version
+            try reject(JSONSerialization.data(withJSONObject: invalid), as: .unsupportedVersion)
+        }
+        for version in [0, 2] {
+            var invalid = object
+            invalid["settings"] = ["schemaVersion": version]
+            try reject(JSONSerialization.data(withJSONObject: invalid), as: .unsupportedVersion)
         }
     }
 

@@ -24,6 +24,7 @@ public enum DataTransferService {
         try validateConfigurationKeys(object)
         let decoded: RelayConfigurationArchive
         do { decoded = try decoder().decode(RelayConfigurationArchive.self, from: bytes) }
+        catch is RelaySettings.UnsupportedVersion { throw DataTransferError.unsupportedVersion }
         catch { throw DataTransferError.invalidFormat }
         try validateAccounts(decoded.accounts)
         try validateSettings(decoded.settings)
@@ -48,6 +49,7 @@ public enum DataTransferService {
         try rejectSensitiveFields(object)
         let decoded: RelaySyncData
         do { decoded = try decoder().decode(RelaySyncData.self, from: bytes) }
+        catch is RelaySettings.UnsupportedVersion { throw DataTransferError.unsupportedVersion }
         catch { throw DataTransferError.invalidFormat }
         try validateBackup(decoded)
         return RelaySyncDataSafety.sanitized(decoded)

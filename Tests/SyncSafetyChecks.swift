@@ -270,7 +270,8 @@ enum SyncSafetyChecks {
                 }
             }
             let data = RelaySyncData(accounts: accounts, snapshots: [], dailyUsage: history, settings: RelaySettings(historyRetention: .forever))
-            try encode(data).write(to: localURL)
+            let seed = try FileLocalRepository(fileURL: localURL)
+            try check(try seed.replaceNonsecretData(data, expected: seed.syncData()), "Prepare local sync sample")
             try encode(data).write(to: directory.appendingPathComponent(FileSyncService.fileName))
             let repo = try FileLocalRepository(fileURL: localURL)
             _ = try await FileSyncService.exchangeAsync(repository: repo, directory: directory, coordination: FileSyncService.uncoordinatedFixture)

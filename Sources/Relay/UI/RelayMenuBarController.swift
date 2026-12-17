@@ -494,11 +494,7 @@ public final class RelayMenuBarController: NSObject, NSWindowDelegate {
             AccountDetailContainerView(
                 store: self.store,
                 accountID: accountID,
-                onClose: { [weak self] in self?.closeAuxiliaryWindow() },
-                onSubAccountAction: { [weak self] action, parent, uid in
-                    guard let self else { return }
-                    try await self.store.performSubAccountAction(action, parentID: parent, externalID: uid)
-                }
+                onClose: { [weak self] in self?.closeAuxiliaryWindow() }
             )
         }
     }

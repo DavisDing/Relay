@@ -74,20 +74,53 @@ enum WorkBuddy2APIContractChecks {
         try workBuddyVerify(firstSnapshot.capabilities.contains(.requestCount), "stats request-count capability was not set")
         try workBuddyVerify(firstSnapshot.capabilities.contains(.modelUsage), "stats model-usage capability was not set")
         try workBuddyVerify(firstSnapshot.subAccounts?.first?.statusMessage == "账户调用失败", "sub-account failure reason was not preserved")
-        try workBuddyVerify(firstSnapshot.subAccounts?.first?.consecutiveFailures == nil, "Older gateways may omit current failure streak")
+        let persisted = try JSONDecoder().decode(ProviderSnapshot.self, from: JSONEncoder().encode(firstSnapshot))
+        try workBuddyVerify(persisted.subAccounts?.first?.consecutiveFailures == nil, "An omitted failure streak stays unknown")
+        let counter = firstSnapshot.workBuddyStats!.total
+        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(counter)) as! [String: Any]
+        for key in fields.keys {
+            var incomplete = fields
+            incomplete.removeValue(forKey: key)
+            do {
+                _ = try JSONDecoder().decode(WorkBuddyStatsCounter.self, from: JSONSerialization.data(withJSONObject: incomplete))
+                throw WorkBuddyCheckFailure(description: "Accepted counter without \(key)")
+            } catch DecodingError.keyNotFound(let missing, _) {
+                try workBuddyVerify(missing.stringValue == key, "Wrong missing counter field")
+            }
+        }
 
         let requests = await client.requests
         let statusRequests = requests.filter { $0.url?.path == "/status" }
         let statsRequests = requests.filter { $0.url?.path == "/v1/stats" }
         try workBuddyVerify(statusRequests.count == 2, "expected one fresh status request per snapshot")
         try workBuddyVerify(statsRequests.count == 2, "expected one fresh stats request per snapshot")
+        try workBuddyVerify(requests.allSatisfy { ($0.httpMethod ?? "GET").uppercased() == "GET" },
+                           "workbuddy2api refresh must remain read-only")
+        try workBuddyVerify(requests.allSatisfy { $0.url?.path.contains("/admin/accounts/") == false },
+                           "refresh must not call sub-account management endpoints")
         for request in statusRequests + statsRequests {
             try workBuddyVerify(request.cachePolicy == .reloadIgnoringLocalCacheData, "status request must bypass URL loading cache")
             try workBuddyVerify(request.value(forHTTPHeaderField: "Cache-Control") == "no-cache", "status request must send Cache-Control: no-cache")
             try workBuddyVerify(request.value(forHTTPHeaderField: "Pragma") == "no-cache", "status request must send Pragma: no-cache")
         }
         print("PASSED: workbuddy2api manual refresh requests fresh credits and stats")
+        try verifyWorkBuddyURLBoundary()
         try await verifySubAccountFailures()
+    }
+
+    private static func verifyWorkBuddyURLBoundary() throws {
+        for raw in ["http://localhost:7863", "http://127.0.0.1:7863", "http://[::1]:7863", "https://gateway.example.invalid"] {
+            _ = try ProviderURLNormalizer.workbuddyOrigin(from: URL(string: raw)!)
+        }
+        for raw in ["http://192.168.1.20:7863", "http://gateway.example.invalid"] {
+            do {
+                _ = try ProviderURLNormalizer.workbuddyOrigin(from: URL(string: raw)!)
+                throw WorkBuddyCheckFailure(description: "non-loopback HTTP was accepted: \(raw)")
+            } catch ProviderError.insecureBaseURL {
+                continue
+            }
+        }
+        print("PASSED: workbuddy2api loopback HTTP exception and remote HTTP rejection")
     }
 
     @MainActor private static func verifySubAccountFailures() async throws {
@@ -146,9 +179,6 @@ enum WorkBuddy2APIContractChecks {
                            "Failure streak survives snapshot serialization")
         let reopened = RelayStore(repository: repository, credentialStore: credentials, adapters: adapters, automaticallyRefresh: false)
         try workBuddyVerify(reopened.accountDetail(for: childID)?.account.status == failed.status, "Reopened store retains failed child state")
-        let oldChild = ProviderSubAccountSnapshot(parentAccountID: account.id, externalID: "legacy", displayName: "Legacy", availablePoints: 1)
-        let legacy = try JSONDecoder().decode(ProviderSubAccountSnapshot.self, from: JSONEncoder().encode(oldChild))
-        try workBuddyVerify(legacy.consecutiveFailures == nil, "Old snapshots without consecutiveFailures remain readable")
 
         await store.refresh(accountID: account.id)
         try workBuddyVerify(store.accountDetail(for: childID)?.account.consecutiveFailures == 2,

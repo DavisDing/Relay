@@ -77,29 +77,6 @@ public struct WorkBuddy2APIAdapter: ProviderAdapter {
         )
     }
 
-    public func performSubAccountAction(
-        _ action: ProviderSubAccountAction, for account: AccountConfiguration,
-        credential: ProviderCredential, externalID: String
-    ) async throws {
-        // Only act on an account confirmed by the current authenticated status.
-        let result = try await status(account: account, credential: credential)
-        guard result.accounts.contains(where: { $0.uid == externalID }) else { throw ProviderError.subAccountNotFound }
-        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
-        let suffix: String
-        switch action { case .disable: suffix = "disable"; case .enable: suffix = "enable" }
-        let url = origin.appendingPathComponent("admin/accounts")
-            .appendingPathComponent(externalID, isDirectory: false)
-            .appendingPathComponent(suffix)
-        var request = try authorizedRequest(url: url, credential: credential)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if case .disable(let reason) = action {
-            request.httpBody = try JSONSerialization.data(withJSONObject: ["reason": reason ?? ""])
-        }
-        let (_, response) = try await client.data(for: request)
-        try HTTPResponseValidator.validate(response)
-    }
-
     private func status(account: AccountConfiguration, credential: ProviderCredential) async throws -> Status {
         let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
         let request = try freshRequest(url: origin.appendingPathComponent("status"), credential: credential)

@@ -115,14 +115,19 @@ def validate_payload(payload, label):
     settings = payload.get("settings")
     if not isinstance(settings, dict) or settings.get("schemaVersion") != 1:
         raise AssertionError(f"{label}.settings.schemaVersion must be 1")
-    if not isinstance(payload.get("deletedAccountIDs"), dict):
-        raise AssertionError(f"{label}.deletedAccountIDs must be an object")
+    if settings.get("rateRefreshInterval") not in ("daily", "weekly", "monthly", "manual"):
+        raise AssertionError(f"{label}.settings.rateRefreshInterval is missing or invalid")
+    # Swift Codable encodes [UUID: Date] as alternating keys and values.
+    pairs = payload.get("deletedAccountIDs")
+    if not isinstance(pairs, list) or len(pairs) % 2:
+        raise AssertionError(f"{label}.deletedAccountIDs must contain UUID/date pairs")
 
     account_ids = set()
     for account in payload["accounts"]:
         if not isinstance(account, dict):
             raise AssertionError(f"{label}.accounts contains a non-object")
-        for key in ("id", "displayName", "providerKind", "siteOrigin", "credentialReference", "updatedAt"):
+        for key in ("id", "displayName", "providerKind", "siteOrigin", "credentialReference",
+                    "isEnabled", "isHidden", "isPinned", "sortOrder", "createdAt", "updatedAt"):
             if key not in account:
                 raise AssertionError(f"{label}.accounts item missing {key}")
         try:
@@ -130,21 +135,25 @@ def validate_payload(payload, label):
         except (ValueError, TypeError, AttributeError):
             raise AssertionError(f"{label}.accounts contains an invalid UUID")
         account_ids.add(account_id)
+        parse_date(account["createdAt"])
         parse_date(account["updatedAt"])
 
-    for account_id, deleted_at in payload["deletedAccountIDs"].items():
+    tombstones = {}
+    for account_id, deleted_at in zip(pairs[::2], pairs[1::2]):
         try:
-            uuid.UUID(account_id)
+            account_id = str(uuid.UUID(account_id))
         except (ValueError, TypeError, AttributeError):
             raise AssertionError(f"{label}.deletedAccountIDs contains an invalid UUID")
-        parse_date(deleted_at)
+        if account_id in tombstones:
+            raise AssertionError(f"{label}.deletedAccountIDs contains a duplicate UUID")
+        tombstones[account_id] = parse_date(deleted_at)
 
     for snapshot in payload["snapshots"]:
         if not isinstance(snapshot, dict) or "accountID" not in snapshot or "fetchedAt" not in snapshot:
             raise AssertionError(f"{label}.snapshots contains an invalid record")
         parse_date(snapshot["fetchedAt"])
 
-    return account_ids
+    return account_ids, tombstones
 
 
 def walk_values(value, path=()):
@@ -188,23 +197,20 @@ try:
     add_case("SYNC-001", "credentials-excluded", "passed", "sync payloads contain no credential or secret fields; credentialReference remains opaque")
 
     # 2. Validate schema and confirm tombstones can suppress an older account record.
-    local_ids = validate_payload(local, "local payload")
-    remote_ids = validate_payload(remote, "remote payload")
-    expected_ids = validate_payload(expected, "expected merged payload")
-    all_tombstones = {}
-    for payload in (local, remote):
-        for account_id, deleted_at in payload["deletedAccountIDs"].items():
-            all_tombstones[account_id] = max(all_tombstones.get(account_id, float("-inf")), parse_date(deleted_at))
-    expected_tombstones = expected["deletedAccountIDs"]
+    _, local_tombstones = validate_payload(local, "local payload")
+    _, remote_tombstones = validate_payload(remote, "remote payload")
+    expected_ids, expected_tombstones = validate_payload(expected, "expected merged payload")
+    all_tombstones = local_tombstones.copy()
+    for account_id, deleted_at in remote_tombstones.items():
+        all_tombstones[account_id] = max(all_tombstones.get(account_id, float("-inf")), deleted_at)
     for account_id, deleted_at in all_tombstones.items():
-        if account_id not in expected_tombstones:
+        if expected_tombstones.get(account_id) != deleted_at:
             raise AssertionError(f"tombstone {account_id} was not preserved")
         if account_id in expected_ids:
             raise AssertionError(f"tombstoned account {account_id} remains in merged accounts")
-        for payload_name, payload in (("local", local), ("remote", remote)):
-            for account in payload["accounts"]:
-                if account["id"] == account_id and parse_date(account["updatedAt"]) <= deleted_at:
-                    break
+        if not any(str(uuid.UUID(account["id"])) == account_id and parse_date(account["updatedAt"]) <= deleted_at
+                   for payload in (local, remote) for account in payload["accounts"]):
+            raise AssertionError(f"no earlier account record for tombstone {account_id}")
     if not all_tombstones:
         raise AssertionError("fixtures do not contain a tombstone")
     add_case("SYNC-002", "tombstone-and-schema", "passed", "schemaVersion=1 is valid and deletion tombstones suppress older account records")

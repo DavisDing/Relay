@@ -115,22 +115,23 @@ enum ProductFeatureChecks {
         let todayRecord = DailyUsageRecord(accountID: normal.id, day: calendar.startOfDay(for: now),
                                           spend: MoneyValue(amount: 0, currency: .cny), modelUsages: [], updatedAt: now)
         try check(DailyModelUsageService.models(accountID: normal.id, provider: .pipio, day: yesterday,
-                    records: [recorded, todayRecord], snapshot: nil, calendar: calendar) == [dayModel], "Selected historical day reads its own models")
+                    records: [recorded, todayRecord], calendar: calendar) == [dayModel], "Selected historical day reads its own models")
         try check(DailyModelUsageService.models(accountID: normal.id, provider: .pipio, day: now,
-                    records: [recorded, todayRecord], snapshot: nil, calendar: calendar) == [], "Known empty today never shows yesterday's models")
+                    records: [recorded, todayRecord], calendar: calendar) == [], "Known empty today never shows yesterday's models")
         try check(DailyModelUsageService.models(accountID: pinned.id, provider: .pipio, day: yesterday,
-                    records: [recorded], snapshot: nil, calendar: calendar) == nil, "Another account's models never leak into the selection")
+                    records: [recorded], calendar: calendar) == nil, "Another account's models never leak into the selection")
         let encoded = try JSONEncoder().encode(recorded)
         try check(try JSONDecoder().decode(DailyUsageRecord.self, from: encoded) == recorded, "Daily models round-trip through persisted JSON")
-        var legacy = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
-        legacy.removeValue(forKey: "modelUsages")
-        let legacyRecord = try JSONDecoder().decode(DailyUsageRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
-        try check(legacyRecord.modelUsages == nil, "Legacy daily records retain unknown model coverage")
-        let monthlySnapshot = ProviderSnapshot(accountID: normal.id, balance: nil, todaySpend: nil, monthSpend: nil,
-            requestCount: nil, modelUsages: [dayModel], capabilities: [.modelUsage], freshness: .fresh, fetchedAt: now,
-            rate: AccountRate(accountID: normal.id, source: .providerNativeCurrency, nativeCurrency: .cny, fetchedAt: now))
-        try check(DailyModelUsageService.models(accountID: normal.id, provider: .deepseek, day: now,
-                    records: [], snapshot: monthlySnapshot, calendar: calendar) == nil, "Legacy DeepSeek monthly snapshot cannot masquerade as today")
+        let unknownModels = DailyUsageRecord(accountID: normal.id, day: now,
+            spend: MoneyValue(amount: 0, currency: .cny), modelUsages: nil)
+        try check(try JSONDecoder().decode(DailyUsageRecord.self, from: JSONEncoder().encode(unknownModels)).modelUsages == nil,
+            "Unknown daily model coverage remains distinct from known empty")
+        for provider in [ProviderKind.pipio, .deepseek] {
+            try check(DailyModelUsageService.models(accountID: normal.id, provider: provider,
+                        day: now, records: [], calendar: calendar) == nil, "Missing daily models stay unknown")
+            try check(DailyModelUsageService.models(accountID: normal.id, provider: provider,
+                        day: now, records: [unknownModels], calendar: calendar) == nil, "Unknown details remain unavailable")
+        }
         let overview = ConsumptionOverviewService.rows(accounts: [normal], history: [recorded, todayRecord], at: now, calendar: calendar)
         try check(overview.first?.today.amounts.first?.amount == 0 && overview.first?.month.amounts.first?.amount == 2,
                   "Daily overview and month overview keep separate periods and known zero")

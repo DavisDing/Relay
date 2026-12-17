@@ -35,7 +35,7 @@ public enum ProviderURLNormalizer {
               components.user == nil, components.password == nil else {
             throw ProviderError.invalidBaseURL
         }
-        guard scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)) else {
+        guard scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)) else {
             throw ProviderError.insecureBaseURL
         }
         components.path = ""
@@ -72,13 +72,6 @@ public protocol ProviderAdapter: Sendable {
         calendar: Calendar
     ) async throws -> ProviderSnapshot
 
-    func performSubAccountAction(
-        _ action: ProviderSubAccountAction,
-        for account: AccountConfiguration,
-        credential: ProviderCredential,
-        externalID: String
-    ) async throws
-
     func fetchDailyUsage(
         for account: AccountConfiguration,
         credential: ProviderCredential,
@@ -90,15 +83,6 @@ public protocol ProviderAdapter: Sendable {
 }
 
 public extension ProviderAdapter {
-    func performSubAccountAction(
-        _ action: ProviderSubAccountAction,
-        for account: AccountConfiguration,
-        credential: ProviderCredential,
-        externalID: String
-    ) async throws {
-        throw ProviderError.unsupportedProvider
-    }
-
     func fetchDailyUsage(
         for account: AccountConfiguration,
         credential: ProviderCredential,

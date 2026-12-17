@@ -305,15 +305,6 @@ public final class AccountService {
         if let rateToSeed { await rateService.seed(rateToSeed, for: account) }
     }
 
-    public func performSubAccountAction(parentID: UUID, externalID: String, action: ProviderSubAccountAction) async throws {
-        guard let account = try repository.account(id: parentID), account.providerKind == .workbuddy2api else {
-            throw ProviderError.subAccountNotFound
-        }
-        let credential = try await credentialStore.read(reference: account.credentialReference)
-        let adapter = try adapters.adapter(for: .workbuddy2api)
-        try await adapter.performSubAccountAction(action, for: account, credential: credential, externalID: externalID)
-    }
-
     // The existing sync format keeps whole seconds. Advance local edits at
     // least one serialized tick so a rapid second edit cannot lose to its own
     // older copy during the next exchange.

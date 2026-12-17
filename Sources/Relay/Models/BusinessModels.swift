@@ -27,30 +27,6 @@ public struct AccountConfiguration: Identifiable, Codable, Sendable, Equatable {
 
     var destination: Destination { Destination(kind: providerKind, origin: siteOrigin) }
 
-    private enum CodingKeys: String, CodingKey {
-        case id, displayName, providerKind, siteOrigin, credentialReference, isEnabled, isHidden
-        case lowBalanceThreshold, manualUSDToCNY, monthlyBudget, groupName, isPinned, sortOrder, createdAt, updatedAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        displayName = try container.decode(String.self, forKey: .displayName)
-        providerKind = try container.decode(ProviderKind.self, forKey: .providerKind)
-        siteOrigin = try container.decode(URL.self, forKey: .siteOrigin)
-        credentialReference = try container.decode(String.self, forKey: .credentialReference)
-        isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
-        isHidden = try container.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
-        lowBalanceThreshold = try container.decodeIfPresent(Decimal.self, forKey: .lowBalanceThreshold)
-        manualUSDToCNY = try container.decodeIfPresent(Decimal.self, forKey: .manualUSDToCNY)
-        monthlyBudget = try container.decodeIfPresent(MoneyValue.self, forKey: .monthlyBudget)
-        groupName = try container.decodeIfPresent(String.self, forKey: .groupName)
-        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
-        sortOrder = try container.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
-        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
-        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
-    }
-
     public init(
         id: UUID = UUID(),
         displayName: String,
@@ -124,6 +100,21 @@ public struct ProviderCredential: Codable, Sendable, Equatable, CustomStringConv
     /// Optional DeepSeek platform session token used only for platform usage APIs.
     /// It is never exported in RelaySyncData because credentials live separately.
     public let deepSeekUserToken: String?
+
+    private enum CodingKeys: String, CodingKey { case schemaVersion, secret, pipioUserID, deepSeekUserToken }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try container.decode(Int.self, forKey: .schemaVersion)
+        guard version == Self.currentSchemaVersion else {
+            throw DecodingError.dataCorruptedError(forKey: .schemaVersion, in: container,
+                debugDescription: "Unsupported credential schema version")
+        }
+        schemaVersion = version
+        secret = try container.decode(String.self, forKey: .secret)
+        pipioUserID = try container.decodeIfPresent(String.self, forKey: .pipioUserID)
+        deepSeekUserToken = try container.decodeIfPresent(String.self, forKey: .deepSeekUserToken)
+    }
 
     public init(
         secret: String,
@@ -202,11 +193,8 @@ public struct AccountRate: Codable, Sendable, Equatable {
     }
 
     public func isExpired(at date: Date = Date()) -> Bool {
-        // Legacy/manual FX entries may have no stored deadline. Scheduling
-        // must never turn a provider conversion into an unlimited guarantee.
-        let deadline = expiresAt ?? (conversionToCNY != nil && nativeCurrency == .usd
-            ? RateRefreshInterval.weekly.nextRefresh(after: fetchedAt) : nil)
-        return deadline.map { $0 <= date } ?? false
+        if let expiresAt { return expiresAt <= date }
+        return conversionToCNY != nil && nativeCurrency == .usd
     }
 
     func applying(_ interval: RateRefreshInterval, calendar: Calendar) -> AccountRate {
@@ -286,21 +274,6 @@ public struct WorkBuddyStatsCounter: Codable, Sendable, Equatable {
         case cacheWriteTokens = "cache_write_tokens"
         case credit
     }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        requests = try c.decodeIfPresent(Int64.self, forKey: .requests) ?? 0
-        success = try c.decodeIfPresent(Int64.self, forKey: .success) ?? 0
-        failed = try c.decodeIfPresent(Int64.self, forKey: .failed) ?? 0
-        streaming = try c.decodeIfPresent(Int64.self, forKey: .streaming) ?? 0
-        promptTokens = try c.decodeIfPresent(Int64.self, forKey: .promptTokens) ?? 0
-        completionTokens = try c.decodeIfPresent(Int64.self, forKey: .completionTokens) ?? 0
-        totalTokens = try c.decodeIfPresent(Int64.self, forKey: .totalTokens) ?? 0
-        cacheHitTokens = try c.decodeIfPresent(Int64.self, forKey: .cacheHitTokens) ?? 0
-        cacheMissTokens = try c.decodeIfPresent(Int64.self, forKey: .cacheMissTokens) ?? 0
-        cacheWriteTokens = try c.decodeIfPresent(Int64.self, forKey: .cacheWriteTokens) ?? 0
-        credit = try c.decodeIfPresent(Decimal.self, forKey: .credit) ?? .zero
-    }
 }
 
 public struct WorkBuddyStatsSnapshot: Codable, Sendable, Equatable {
@@ -371,7 +344,7 @@ public struct ProviderSubAccountSnapshot: Codable, Sendable, Equatable, Identifi
     public let manualDisabled: Bool
     public let cooling: Bool
     public let statusMessage: String?
-    /// Current upstream failure streak; nil for snapshots from older gateways.
+    /// The gateway may omit the current failure streak.
     public let consecutiveFailures: Int?
     public let fetchedAt: Date
 
@@ -399,11 +372,6 @@ public struct ProviderSubAccountSnapshot: Codable, Sendable, Equatable, Identifi
         self.consecutiveFailures = consecutiveFailures
         self.fetchedAt = fetchedAt
     }
-}
-
-public enum ProviderSubAccountAction: Sendable, Equatable {
-    case disable(reason: String?)
-    case enable
 }
 
 public struct ProviderSnapshot: Codable, Sendable, Equatable {
@@ -538,6 +506,7 @@ public enum HistoryRetention: String, Codable, CaseIterable, Sendable {
 
 public struct RelaySettings: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
+    struct UnsupportedVersion: Error {}
     public static let initialLowBalanceThreshold: Decimal = 20
     public static let refreshIntervalRange = 60...86_400
     public var snapshotMaximumAge: TimeInterval { max(120, Double(refreshIntervalSeconds) * 2) }
@@ -582,12 +551,13 @@ public struct RelaySettings: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        guard schemaVersion == Self.currentSchemaVersion else { throw UnsupportedVersion() }
         refreshIntervalSeconds = try c.decode(Int.self, forKey: .refreshIntervalSeconds)
         guard Self.refreshIntervalRange.contains(refreshIntervalSeconds) else {
             throw DecodingError.dataCorruptedError(forKey: .refreshIntervalSeconds, in: c,
                 debugDescription: "Refresh interval must be between 60 and 86400 seconds")
         }
-        rateRefreshInterval = try c.decodeIfPresent(RateRefreshInterval.self, forKey: .rateRefreshInterval) ?? .weekly
+        rateRefreshInterval = try c.decode(RateRefreshInterval.self, forKey: .rateRefreshInterval)
         showTodayInMenuBar = try c.decode(Bool.self, forKey: .showTodayInMenuBar)
         baseCurrency = try c.decode(Currency.self, forKey: .baseCurrency)
         defaultLowBalanceThreshold = try c.decode(Decimal.self, forKey: .defaultLowBalanceThreshold)
@@ -601,7 +571,7 @@ public struct DailyUsageRecord: Codable, Sendable, Equatable, Identifiable {
     public let accountID: UUID
     public let day: Date
     public let spend: MoneyValue?
-    /// nil means unavailable or a legacy record; [] means a known empty day.
+    /// nil means unavailable; [] means a known empty day.
     public let modelUsages: [ModelUsageSummary]?
     public let updatedAt: Date
 

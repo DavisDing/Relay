@@ -119,7 +119,8 @@ public enum LocalRepositoryError: LocalizedError, Equatable, Sendable {
 @MainActor
 public final class FileLocalRepository: LocalRepository {
     private struct State: Codable {
-        var schemaVersion: Int
+        static let currentSchemaVersion = 2
+        let schemaVersion: Int
         var accounts: [AccountConfiguration]
         var snapshots: [ProviderSnapshot]
         var dailyUsage: [DailyUsageRecord]
@@ -130,7 +131,6 @@ public final class FileLocalRepository: LocalRepository {
         var cleanupReferences: Set<String>?
 
         init(
-            schemaVersion: Int = 2,
             accounts: [AccountConfiguration] = [],
             snapshots: [ProviderSnapshot] = [],
             dailyUsage: [DailyUsageRecord] = [],
@@ -138,7 +138,7 @@ public final class FileLocalRepository: LocalRepository {
             settingsUpdatedAt: Date? = nil,
             deletedAccountIDs: [UUID: Date] = [:]
         ) {
-            self.schemaVersion = schemaVersion
+            self.schemaVersion = Self.currentSchemaVersion
             self.accounts = accounts
             self.snapshots = snapshots
             self.dailyUsage = dailyUsage
@@ -151,16 +151,18 @@ public final class FileLocalRepository: LocalRepository {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-            guard schemaVersion <= 2 else { throw LocalRepositoryError.unsupportedVersion }
-            accounts = try c.decodeIfPresent([AccountConfiguration].self, forKey: .accounts) ?? []
-            snapshots = try c.decodeIfPresent([ProviderSnapshot].self, forKey: .snapshots) ?? []
-            dailyUsage = try c.decodeIfPresent([DailyUsageRecord].self, forKey: .dailyUsage) ?? []
+            schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+            guard schemaVersion == Self.currentSchemaVersion else {
+                throw LocalRepositoryError.unsupportedVersion
+            }
+            do { settings = try c.decode(RelaySettings.self, forKey: .settings) }
+            catch is RelaySettings.UnsupportedVersion { throw LocalRepositoryError.unsupportedVersion }
+            accounts = try c.decode([AccountConfiguration].self, forKey: .accounts)
+            snapshots = try c.decode([ProviderSnapshot].self, forKey: .snapshots)
+            dailyUsage = try c.decode([DailyUsageRecord].self, forKey: .dailyUsage)
             settingsUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .settingsUpdatedAt)
-            settings = try c.decodeIfPresent(RelaySettings.self, forKey: .settings) ?? RelaySettings()
             cleanupReferences = try c.decodeIfPresent(Set<String>.self, forKey: .cleanupReferences)
-            deletedAccountIDs = try c.decodeIfPresent([UUID: Date].self, forKey: .deletedAccountIDs) ?? [:]
-            guard settings.schemaVersion <= RelaySettings.currentSchemaVersion else { throw LocalRepositoryError.unsupportedVersion }
+            deletedAccountIDs = try c.decode([UUID: Date].self, forKey: .deletedAccountIDs)
         }
     }
 
@@ -363,6 +365,7 @@ public final class FileLocalRepository: LocalRepository {
     public func settings() throws -> RelaySettings { state.settings }
 
     public func updateSettings(_ settings: RelaySettings) throws {
+        guard settings.schemaVersion == RelaySettings.currentSchemaVersion else { throw LocalRepositoryError.unsupportedVersion }
         var candidate = state
         var oldPreferences = state.settings
         oldPreferences.iCloudFileSyncEnabled = settings.iCloudFileSyncEnabled
@@ -526,6 +529,7 @@ public final class InMemoryLocalRepository: LocalRepository {
     }
     public func settings() throws -> RelaySettings { storedSettings }
     public func updateSettings(_ settings: RelaySettings) throws {
+        guard settings.schemaVersion == RelaySettings.currentSchemaVersion else { throw LocalRepositoryError.unsupportedVersion }
         var oldPreferences = storedSettings
         oldPreferences.iCloudFileSyncEnabled = settings.iCloudFileSyncEnabled
         if oldPreferences != settings {

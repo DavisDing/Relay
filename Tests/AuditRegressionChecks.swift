@@ -95,13 +95,15 @@ enum AuditRegressionChecks {
         try check(DashboardAggregator.historicalSpendTotal(values: [account.id: negative.todaySpend!], snapshots: [negative],
             expectedAccountIDs: [account.id], targetCurrency: .usd, now: now) == nil,
                   "Historical trends reject negative spend rather than drawing it")
-        let legacy = AccountRate(accountID: account.id, source: .providerNativeCurrency, nativeCurrency: .usd,
-            conversionToCNY: 7, fetchedAt: expired.fetchedAt)
-        try check(legacy.isExpired(at: now), "Legacy nil deadlines cannot grant unlimited FX validity")
+        let undated = AccountRate(accountID: account.id, source: .providerNativeCurrency, nativeCurrency: .usd,
+            conversionToCNY: 7, fetchedAt: now)
+        try check(undated.isExpired(at: now), "A cached USD conversion requires an explicit deadline")
+        try check(!negative.rate.isExpired(at: now), "Native amounts do not require a conversion deadline")
         await adapter.recover()
         let recovered = try await service.resolve(account: account, credential: .init(secret: "fixture"),
             adapter: adapter, persistedRate: nil, forceRefresh: true, refreshInterval: .manual, now: now)
-        try check(!recovered.isStale && recovered.rate.expiresAt != nil, "Explicit manual refresh recovers and retains finite validity")
+        try check(!recovered.isStale && recovered.rate.expiresAt == calendar.date(byAdding: .day, value: 7, to: now),
+                  "A fresh manual request without a provider deadline receives seven days")
 
         let retryService = RateService()
         await adapter.fail()
@@ -143,15 +145,42 @@ enum AuditRegressionChecks {
             _ = try SyncMerge.merge(validArchive, invalid)
             throw NSError(domain: "AuditRegressionChecks", code: 3)
         } catch LocalRepositoryError.corruptData { }
+        for version in [0, 2] {
+            let unsupportedArchives = [
+                RelaySyncData(schemaVersion: version, accounts: [], snapshots: [], dailyUsage: [], settings: RelaySettings()),
+                RelaySyncData(accounts: [], snapshots: [], dailyUsage: [], settings: RelaySettings(schemaVersion: version))
+            ]
+            for archive in unsupportedArchives {
+                for (local, remote) in [(archive, validArchive), (validArchive, archive)] {
+                    do {
+                        _ = try SyncMerge.merge(local, remote)
+                        throw NSError(domain: "AuditRegressionChecks", code: 6)
+                    } catch LocalRepositoryError.unsupportedVersion { }
+                }
+            }
+        }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("relay-bad-refresh-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let damagedURL = root.appendingPathComponent("invalid.json")
-        try JSONEncoder().encode(invalid).write(to: damagedURL)
+        let repo = try FileLocalRepository(fileURL: damagedURL)
+        try repo.updateSettings(RelaySettings())
+        let original = try Data(contentsOf: damagedURL)
+        do {
+            try repo.updateSettings(RelaySettings(schemaVersion: 0))
+            throw NSError(domain: "AuditRegressionChecks", code: 5)
+        } catch LocalRepositoryError.unsupportedVersion {}
+        try check(try Data(contentsOf: damagedURL) == original, "Unsupported settings must not replace the current file")
+        var local = try JSONSerialization.jsonObject(with: original) as! [String: Any]
+        local["settings"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings))
+        let unsupportedSettingsBytes = try JSONSerialization.data(withJSONObject: local)
+        try unsupportedSettingsBytes.write(to: damagedURL)
         do {
             _ = try FileLocalRepository(fileURL: damagedURL)
             throw NSError(domain: "AuditRegressionChecks", code: 4)
         } catch LocalRepositoryError.corruptData { }
+        try check(try Data(contentsOf: damagedURL) == unsupportedSettingsBytes,
+                  "Corrupt settings must preserve the original local file")
     }
 
     private static func closeHandler() throws {

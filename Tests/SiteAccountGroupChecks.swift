@@ -127,7 +127,7 @@ enum SiteAccountGroupChecks {
             todaySpend: MoneyValue(amount: 5, currency: .usd), monthSpend: nil, requestCount: nil,
             capabilities: [.balance, .todayUsage], freshness: .fresh,
             rate: AccountRate(accountID: incompleteID, source: .providerNativeCurrency, nativeCurrency: .usd,
-                              conversionToCNY: 7)))
+                              conversionToCNY: 7, expiresAt: Date().addingTimeInterval(3600))))
         store.updateTemporalPresentation(at: Date())
         try check(store.balanceTotal(forAccountIDs: selectedIDs).isComplete
                   && store.balanceTotal(forAccountIDs: selectedIDs).value?.amount == 135,

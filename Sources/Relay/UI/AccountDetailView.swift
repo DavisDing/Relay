@@ -8,7 +8,6 @@ struct AccountDetailContainerView: View {
     @ObservedObject var store: RelayStore
     let accountID: String
     var onClose: () -> Void
-    var onSubAccountAction: (ProviderSubAccountAction, UUID, String) async throws -> Void
 
     var body: some View {
         let state = store.accountDetailState(for: accountID)
@@ -28,8 +27,7 @@ struct AccountDetailContainerView: View {
                 monthlyBudget: configuration?.monthlyBudget,
                 budgetSnapshot: historyID.flatMap { store.accountSnapshot(id: $0) },
                 presentationDate: store.presentationDate,
-                onClose: onClose,
-                onSubAccountAction: onSubAccountAction
+                onClose: onClose
             )
         } else if let message = state.errorMessage {
             VStack(spacing: 12) {
@@ -62,10 +60,6 @@ public struct AccountDetailView: View {
     public let budgetSnapshot: ProviderSnapshot?
     public let presentationDate: Date
     public var onClose: () -> Void
-    public var onSubAccountAction: (ProviderSubAccountAction, UUID, String) async throws -> Void
-    @State private var confirmingAction: ProviderSubAccountAction?
-    @State private var actionError: String?
-    @State private var isActing = false
     @State private var selectedTrendDay: Date?
 
     public init(
@@ -81,8 +75,7 @@ public struct AccountDetailView: View {
         monthlyBudget: MoneyValue? = nil,
         budgetSnapshot: ProviderSnapshot? = nil,
         presentationDate: Date = Date(),
-        onClose: @escaping () -> Void = {},
-        onSubAccountAction: @escaping (ProviderSubAccountAction, UUID, String) async throws -> Void = { _, _, _ in }
+        onClose: @escaping () -> Void = {}
     ) {
         self.account = account
         self.spendPoints = spendPoints
@@ -97,7 +90,6 @@ public struct AccountDetailView: View {
         self.budgetSnapshot = budgetSnapshot
         self.presentationDate = presentationDate
         self.onClose = onClose
-        self.onSubAccountAction = onSubAccountAction
     }
 
     public var body: some View {
@@ -135,7 +127,7 @@ public struct AccountDetailView: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     if account.kind == .workbuddy2api, account.parentAccountID != nil {
-                        subAccountManagement
+                        subAccountStatus
                     }
                 }
                 .padding(.horizontal, 14)
@@ -152,22 +144,6 @@ public struct AccountDetailView: View {
             if let selectedTrendDay, !points.contains(where: { $0.day == selectedTrendDay }) {
                 self.selectedTrendDay = nil
             }
-        }
-        .alert(confirmingAction == .enable ? "确认启用内部账号？" : "确认手动停用内部账号？",
-               isPresented: Binding(get: { confirmingAction != nil }, set: { if !$0 { confirmingAction = nil } })) {
-            Button("取消", role: .cancel) { confirmingAction = nil }
-            Button("确认") {
-                guard let action = confirmingAction, let parent = account.parentAccountID,
-                      let uid = account.externalID else { return }
-                confirmingAction = nil
-                isActing = true
-                Task { @MainActor in
-                    do { try await onSubAccountAction(action, parent, uid); onClose() }
-                    catch { actionError = error.localizedDescription; isActing = false }
-                }
-            }
-        } message: {
-            Text("此操作会调用网关管理接口；网关必须启用 admin.enabled。启用仅解除手动停用，不会解除系统自动停用。")
         }
     }
 
@@ -252,21 +228,14 @@ public struct AccountDetailView: View {
         .relaySummarySurface()
     }
 
-    private var subAccountManagement: some View {
-        DisclosureGroup("子账户管理") {
+    private var subAccountStatus: some View {
+        DisclosureGroup("子账户状态") {
             VStack(alignment: .leading, spacing: 10) {
                 Text("内部 UID：\(account.externalID ?? "—")")
                     .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                 Text("系统停用：\(account.disabled ? "是" : "否") · 手动停用：\(account.manualDisabled ? "是" : "否") · 冷却：\(account.cooling ? "是" : "否")")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-                if let actionError { Text(actionError).font(.system(size: 12)).foregroundStyle(.red) }
-                HStack {
-                    Button("手动停用") { confirmingAction = .disable(reason: "由 Relay 手动停用") }
-                        .disabled(isActing || account.manualDisabled)
-                    Button("解除手动停用") { confirmingAction = .enable }
-                        .disabled(isActing || !account.manualDisabled)
-                }.buttonStyle(RelayCapsuleButtonStyle(.secondary))
-                Text("管理功能需在网关启用 admin.enabled；操作后会刷新快照。")
+                Text("状态来自网关，只读展示；Relay 账户启停只控制本机采集。")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }.padding(.top, 8)
         }
@@ -477,7 +446,7 @@ public struct AccountDetailView: View {
     private var selectedDailyModels: [ModelUsageSummary]? {
         guard let id = historyAccountID else { return nil }
         return DailyModelUsageService.models(accountID: id, provider: account.kind,
-            day: selectedModelDate, records: historyRecords ?? [], snapshot: budgetSnapshot,
+            day: selectedModelDate, records: historyRecords ?? [],
             calendar: historyCalendar)
     }
 
