@@ -106,7 +106,10 @@ public struct ProviderCredential: Codable, Sendable, Equatable, CustomStringConv
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let version = try container.decode(Int.self, forKey: .schemaVersion)
-        guard version == Self.currentSchemaVersion else {
+        // Schema 1 is the immediately preceding on-disk credential shape. It
+        // predates the optional DeepSeek session token and remains readable so
+        // upgrading Relay does not disable existing accounts.
+        guard version == Self.currentSchemaVersion || version == Self.currentSchemaVersion - 1 else {
             throw DecodingError.dataCorruptedError(forKey: .schemaVersion, in: container,
                 debugDescription: "Unsupported credential schema version")
         }

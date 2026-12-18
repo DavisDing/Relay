@@ -190,6 +190,8 @@ struct RegressionChecks {
         defer { try? FileManager.default.removeItem(at: root) }
         try await UpdateIntegrityChecks.run()
         try await RefreshSchedulingChecks.run()
+        try await credentials(root)
+        print("PASSED: credential load failure, previous-schema migration, refresh and atomic permissions")
         try RepositoryPerformanceChecks.run()
         try await StorageRecoveryChecks.run()
         try AccountOrderingChecks.run()
@@ -211,8 +213,6 @@ struct RegressionChecks {
         try MenuBarPresentationChecks.run()
         try await AccountFeedbackChecks.run()
         try await AccountDetailRefreshChecks.run()
-        try await credentials(root)
-        print("PASSED: credential load failure, retry, atomic write and permissions")
         try repositoryTransactions(root)
         try await atomicRefreshTransactions(root)
         print("PASSED: atomic refresh failure/recovery, persisted baseline, no lost/duplicate delta and unchanged JSON schema")
@@ -261,11 +261,42 @@ struct RegressionChecks {
         let retained = try await reopened.read(reference: "existing")
         try check(retained == placeholder, "later success must not commit earlier failed change")
 
+        let legacyURL = root.appendingPathComponent("legacy/credentials.json")
+        try manager.createDirectory(at: legacyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let legacyBytes = Data(#"{"schemaVersion":1,"values":{"legacy":{"schemaVersion":1,"secret":"fixture-only","pipioUserID":"7"},"current":{"schemaVersion":2,"secret":"current-fixture-only","deepSeekUserToken":"session-fixture-only"}}}"#.utf8)
+        try legacyBytes.write(to: legacyURL)
+        let legacyStore = FileCredentialStore(fileURL: legacyURL)
+        let migrated = try await legacyStore.read(reference: "legacy")
+        let current = try await legacyStore.read(reference: "current")
+        try check(migrated.schemaVersion == ProviderCredential.currentSchemaVersion && migrated.pipioUserID == "7" && migrated.deepSeekUserToken == nil,
+                  "previous credential schema remains readable with its optional DeepSeek token unset")
+        try check(current.schemaVersion == ProviderCredential.currentSchemaVersion && current.deepSeekUserToken == "session-fixture-only",
+                  "current credential fields survive a mixed-version migration")
+        let migratedJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: legacyURL)) as? [String: Any]
+        let migratedValues = migratedJSON?["values"] as? [String: [String: Any]]
+        try check(migratedValues?.values.allSatisfy { ($0["schemaVersion"] as? Int) == ProviderCredential.currentSchemaVersion } == true,
+                  "reading a legacy credential atomically upgrades every entry")
+
+        let refreshCredentialURL = root.appendingPathComponent("refresh-legacy/credentials.json")
+        try manager.createDirectory(at: refreshCredentialURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let refreshCredential = Data(#"{"schemaVersion":1,"values":{"legacy-refresh":{"schemaVersion":1,"secret":"refresh-fixture-only"}}}"#.utf8)
+        try refreshCredential.write(to: refreshCredentialURL)
+        let refreshAccount = AccountConfiguration(displayName: "Legacy credential", providerKind: .pipio,
+            siteOrigin: URL(string: "https://example.invalid")!, credentialReference: "legacy-refresh")
+        let refreshRepository = InMemoryLocalRepository()
+        try refreshRepository.upsertAccount(refreshAccount)
+        let coordinator = RefreshCoordinator(repository: refreshRepository,
+            credentialStore: FileCredentialStore(fileURL: refreshCredentialURL),
+            adapters: ProviderAdapterRegistry(adapters: [StubAdapter()]), maxRetryCount: 0)
+        let refreshResult = await coordinator.refresh(accountID: refreshAccount.id)
+        try check(refreshResult.isSuccess && coordinator.health[refreshAccount.id]?.issue == nil,
+                  "refresh can read and upgrade the previous credential schema")
+
         let invalidFiles = [
             Data("not-json".utf8),
             Data(#"{"schemaVersion":999,"values":{}}"#.utf8),
-            Data(#"{"schemaVersion":1,"values":{"existing":{"schemaVersion":1,"secret":"fixture"}}}"#.utf8),
-            Data(#"{"schemaVersion":1,"values":{"existing":{"schemaVersion":3,"secret":"fixture"}}}"#.utf8)
+            Data(#"{"schemaVersion":1,"values":{"existing":{"schemaVersion":3,"secret":"fixture"}}}"#.utf8),
+            Data(#"{"schemaVersion":1,"values":{"existing":{"schemaVersion":1}}}"#.utf8)
         ]
         for (index, bytes) in invalidFiles.enumerated() {
             let damagedURL = root.appendingPathComponent("damaged-\(index)/credentials.json")

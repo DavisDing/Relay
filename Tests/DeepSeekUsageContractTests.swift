@@ -46,7 +46,7 @@ struct DeepSeekUsageContractTests {
             try await testBalanceUsesAPIKeyOnly()
             try await testBalanceOnlySnapshotAndPlatformFailure()
             try await testSevenDayHistoryAndLocalTodayBoundary()
-            try testCurrentCredentialKeepsOptionalUserTokenUnknown()
+            try testCredentialVersionsAndOptionalUserToken()
             try testSyncDataDoesNotContainCredentials()
             try await testInputValidation()
             print("PASSED: DeepSeek usage contract tests")
@@ -236,16 +236,25 @@ struct DeepSeekUsageContractTests {
         try require(chinaSummary?.monthSpend?.amount == Decimal(string: "0.12"), "monthly spend remains available")
     }
 
-    private static func testCurrentCredentialKeepsOptionalUserTokenUnknown() throws {
+    private static func testCredentialVersionsAndOptionalUserToken() throws {
         let data = Data("{\"schemaVersion\":2,\"secret\":\"api-key\",\"pipioUserID\":null}".utf8)
         let credential = try JSONDecoder().decode(ProviderCredential.self, from: data)
         try require(credential.secret == "api-key", "current credential secret must decode")
         try require(credential.deepSeekUserToken == nil, "Missing optional userToken stays unknown")
+        let previous = try JSONDecoder().decode(ProviderCredential.self,
+            from: Data("{\"schemaVersion\":1,\"secret\":\"api-key\",\"pipioUserID\":null}".utf8))
+        try require(previous.schemaVersion == 1 && previous.secret == "api-key" && previous.deepSeekUserToken == nil,
+                    "immediately previous credential schema remains readable")
         do {
             _ = try JSONDecoder().decode(ProviderCredential.self,
-                from: Data("{\"schemaVersion\":1,\"secret\":\"api-key\",\"pipioUserID\":null}".utf8))
-            throw ContractTestFailure.failed("Previous credential schema was accepted")
+                from: Data("{\"schemaVersion\":3,\"secret\":\"api-key\"}".utf8))
+            throw ContractTestFailure.failed("Unknown credential schema was accepted")
         } catch DecodingError.dataCorrupted { }
+        do {
+            _ = try JSONDecoder().decode(ProviderCredential.self,
+                from: Data("{\"schemaVersion\":1}".utf8))
+            throw ContractTestFailure.failed("Missing required credential secret was accepted")
+        } catch DecodingError.keyNotFound { }
     }
 
     private static func testSyncDataDoesNotContainCredentials() throws {

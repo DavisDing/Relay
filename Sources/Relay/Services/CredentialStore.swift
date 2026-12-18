@@ -87,7 +87,18 @@ public actor FileCredentialStore: CredentialStore {
             guard file.schemaVersion == CredentialFile.currentSchemaVersion else {
                 throw CredentialStoreError.decodingFailed
             }
-            values = file.values
+            // Normalize the one supported predecessor before publishing the
+            // credential cache. The atomic rewrite upgrades all entries at
+            // once and leaves the original file intact if persistence fails.
+            let normalized = file.values.mapValues { credential in
+                ProviderCredential(secret: credential.secret,
+                    pipioUserID: credential.pipioUserID,
+                    deepSeekUserToken: credential.deepSeekUserToken)
+            }
+            if file.values.values.contains(where: { $0.schemaVersion != ProviderCredential.currentSchemaVersion }) {
+                try persist(normalized)
+            }
+            values = normalized
             didLoad = true
         } catch let error as CredentialStoreError {
             throw error
