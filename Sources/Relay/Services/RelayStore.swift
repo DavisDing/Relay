@@ -234,7 +234,7 @@ public final class RelayStore: ObservableObject {
         var state = accountHealthStates[accountID] ?? AccountHealth()
         if state.lastSuccessAt == nil, let snapshot = detailSnapshots.first(where: { $0.accountID == accountID }) {
             state.lastSuccessAt = snapshot.fetchedAt
-            state.freshness = snapshot.freshness
+            state.freshness = snapshot.accountFreshness
         }
         if let lastSuccessAt = state.lastSuccessAt,
            presentationDate.timeIntervalSince(lastSuccessAt) > settings.snapshotMaximumAge,
@@ -1239,13 +1239,8 @@ public final class RelayStore: ObservableObject {
                let balance = snapshot.balance?.amount, balance < threshold {
                 status = .warning("余额低于阈值")
             } else {
-                switch snapshot.freshness {
-                case .fresh: status = .ok
-                case .stale, .partial: status = .warning(snapshot.freshness == .stale ? "使用上次成功数据" : "部分指标不可用")
-                }
+                status = snapshot.accountFreshness == .partial ? .warning("部分指标不可用") : .ok
             }
-        } else if !configuration.isEnabled {
-            status = .warning("已停用")
         } else {
             status = .warning("尚未同步")
         }

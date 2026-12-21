@@ -156,7 +156,7 @@ public final class RefreshCoordinator {
             healthBeforeRetry.removeValue(forKey: account.id)
             updateHealth(account.id) {
                 $0.lastSuccessAt = snapshot.fetchedAt; $0.consecutiveFailures = 0
-                $0.issue = nil; $0.retryAt = nil; $0.freshness = snapshot.freshness
+                $0.issue = nil; $0.retryAt = nil; $0.freshness = snapshot.accountFreshness
             }
             let result = AccountRefreshResult(accountID: account.id, snapshot: snapshot, error: nil)
             onResult?(result)
@@ -240,8 +240,7 @@ public final class RefreshCoordinator {
                     report.today = nil
                     report.issue = .reset
                 } else if firstPanelRead, report.issue == nil, history.allSatisfy({ $0.id == record.id }) {
-                    // A migrated gateway has its configuration but no panel data.
-                    // Seed the same seven-day view as adding a new account.
+                    // A configured gateway may not yet have any panel history.
                     historyDays = 7
                 } else if let prior = oldSnapshot, report.issue == nil {
                     let yesterday = calendar.date(byAdding: .day, value: -1, to: window.from)

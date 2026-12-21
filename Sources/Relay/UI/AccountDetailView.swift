@@ -240,9 +240,12 @@ public struct AccountDetailView: View {
                         .help(usageSummary(dayMetrics)).accessibilityHint(usageSummary(dayMetrics))
                     Text("本月已记录  " + pointsText(monthMetrics?.points))
                         .help(usageSummary(monthMetrics)).accessibilityHint(usageSummary(monthMetrics))
+                    if month?.partial == true {
+                        Text("本月数据不完整").font(.caption2).foregroundStyle(.secondary)
+                    }
                 }.font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }
-            if let message = report?.message { Text(message).foregroundStyle(.orange) }
+            if let message = report?.healthMessage { Text(message).foregroundStyle(.orange) }
             if let today, report?.today == nil || health?.issue != nil {
                 Text("用量缓存 · " + today.to.formatted(date: .omitted, time: .standard))
             }

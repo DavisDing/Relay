@@ -95,11 +95,15 @@ public struct WorkBuddyReport: Codable, Equatable, Sendable {
     var issue: Issue?
     var retryAfter: TimeInterval?
 
-    var message: String? {
+    var healthMessage: String? {
         if let issue { return (today == nil ? "" : "本月") + issue.rawValue }
         if today?.storageWarning == true || month?.storageWarning == true { return "面板用量保存异常" }
-        if today?.partial == true || month?.partial == true { return "用量仅部分覆盖" }
+        if today?.partial == true { return "今日用量仅部分覆盖" }
         return nil
+    }
+
+    func accountFreshness(hasVerifiedBalance: Bool) -> DataFreshness {
+        hasVerifiedBalance && today != nil && healthMessage == nil ? .fresh : .partial
     }
 }
 
@@ -117,6 +121,13 @@ public struct WorkBuddyAccountInfo: Codable, Equatable, Sendable {
 }
 
 extension ProviderSnapshot {
+    // Monthly coverage belongs to the usage window, even when a cached
+    // snapshot reports partial freshness for the aggregate.
+    var accountFreshness: DataFreshness {
+        guard freshness == .partial, let workBuddy, workBuddy.month?.partial == true else { return freshness }
+        return workBuddy.accountFreshness(hasVerifiedBalance: creditMetrics?.available != nil || subAccounts?.isEmpty == true)
+    }
+
     func todayRecord(for provider: ProviderKind, calendar: Calendar) -> DailyUsageRecord? {
         if provider == .workbuddy2api {
             guard let window = workBuddy?.today else { return nil }

@@ -13,9 +13,11 @@ private actor WorkBuddyFixtureClient: HTTPClient {
     private(set) var requests: [URLRequest] = []
 
     private let wrongWindow: Bool
+    private let since: String
     private var codes: [Int]
-    init(statusPayloads: [Data], codes: [Int] = [], wrongWindow: Bool = false) {
+    init(statusPayloads: [Data], codes: [Int] = [], wrongWindow: Bool = false, since: String = "2020-01-01T00") {
         self.wrongWindow = wrongWindow
+        self.since = since
         self.codes = codes
         self.statusPayloads = statusPayloads
     }
@@ -44,7 +46,7 @@ private actor WorkBuddyFixtureClient: HTTPClient {
             var model = metrics
             model["key"] = "panel-model"
             let payload: [String: Any] = ["window_from": wrongWindow ? dates[1] : dates[0], "window_to": dates[1],
-                "since": "2020-01-01T00", "totals": metrics, "by_model": [model],
+                "since": since, "totals": metrics, "by_model": [model],
                 "by_account": [["key": "a-1", "realm": "cn", "requests": 2, "credits": 0, "credit_samples": 1],
                                ["key": "removed", "requests": 1, "credits": 0.5, "credit_samples": 1]],
                 "last_error": "", "secret": "never-store-this"]
@@ -115,7 +117,7 @@ enum WorkBuddy2APIContractChecks {
             let partial = try await WorkBuddy2APIAdapter(client: failed).fetchSnapshot(for: account,
                 credential: credential, rate: rate, now: now, calendar: calendar)
             let sent = await failed.requests.count
-            try workBuddyVerify(partial.creditMetrics?.available == 100 && partial.workBuddy?.issue == expected
+            try workBuddyVerify(partial.accountFreshness == .partial && partial.creditMetrics?.available == 100 && partial.workBuddy?.issue == expected
                 && partial.workBuddy?.today == nil && sent == 2, "Usage failure retains balance and stops requests")
             if code == 429 { try workBuddyVerify(partial.workBuddy?.retryAfter == 42, "Optional Retry-After") }
         }
@@ -129,7 +131,7 @@ enum WorkBuddy2APIContractChecks {
         try await emptyAdapter.validateAccount(account, credential: credential)
         let emptyPool = try await emptyAdapter.fetchSnapshot(for: account, credential: credential, rate: rate,
                                                               now: now, calendar: calendar)
-        try workBuddyVerify(emptyPool.subAccounts == [] && emptyPool.workBuddy?.today != nil &&
+        try workBuddyVerify(emptyPool.accountFreshness == .partial && emptyPool.subAccounts == [] && emptyPool.workBuddy?.today != nil &&
             emptyPool.workBuddy?.month == nil && emptyPool.workBuddy?.issue == .unsupported,
             "An empty pool may have daily history even when the month request fails")
         let duplicate = Data(#"{"accounts":[{"uid":"a","disabled":false,"cooling":false},{"uid":"a","disabled":true,"cooling":false}]}"#.utf8)
@@ -140,9 +142,10 @@ enum WorkBuddy2APIContractChecks {
         } catch ProviderError.incompatibleResponse {}
         var saved = account
         saved.siteOrigin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        try await verifyMonthlyCoverage(account: saved, rate: rate, calendar: calendar, now: now)
         try await verifyBackfill(account: saved, current: current, calendar: calendar)
         try await verifyDayClosure(account: saved, current: current, calendar: calendar, status: status)
-        try await verifyLocalUpgrade(status: status, calendar: calendar, now: now)
+        try await verifyInitialBackfill(gateway: saved, status: status, calendar: calendar, now: now)
         let data = RelaySyncData(accounts: [saved], snapshots: [current], dailyUsage: history, settings: RelaySettings())
         let bytes = try DataTransferService.exportBackup(data)
         let restored = try DataTransferService.decodeBackup(bytes)
@@ -166,50 +169,72 @@ enum WorkBuddy2APIContractChecks {
         try await verifySubAccountFailures()
     }
 
-    @MainActor private static func verifyLocalUpgrade(status: Data, calendar: Calendar, now: Date) async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("relay-upgrade-\(UUID())")
+    @MainActor private static func verifyMonthlyCoverage(account: AccountConfiguration, rate: AccountRate,
+                                                        calendar: Calendar, now: Date) async throws {
+        func snapshot(since: String = "2026-03-05T00", available: Int = 100, auth: String = "ok") async throws -> ProviderSnapshot {
+            let status = Data("""
+            {"credits":{"available":\(available)},"accounts":[{"uid":"a-1","credits":100,"auth_state":"\(auth)",
+            "consecutive_fails":0,"disabled":false,"cooling":false}]}
+            """.utf8)
+            let client = WorkBuddyFixtureClient(statusPayloads: [status], since: since)
+            return try await WorkBuddy2APIAdapter(client: client).fetchSnapshot(for: account,
+                credential: ProviderCredential(secret: "fixture"), rate: rate, now: now, calendar: calendar)
+        }
+        let monthly = try await snapshot()
+        try workBuddyVerify(monthly.freshness == .fresh && monthly.workBuddy?.healthMessage == nil &&
+            monthly.workBuddy?.today?.partial == false && monthly.workBuddy?.month?.partial == true &&
+            monthly.workBuddy?.month?.totals.points == 0.5 && monthly.workBuddy?.month?.totals.sampleNote != nil,
+            "Incomplete monthly history retains measured usage and sample coverage without a health warning")
+
+        let repository = InMemoryLocalRepository()
+        try repository.upsertAccount(account)
+        let store = RelayStore(repository: repository, credentialStore: InMemoryCredentialStore(),
+            adapters: ProviderAdapterRegistry(adapters: []), calendar: calendar, automaticallyRefresh: false)
+        func display(_ value: ProviderSnapshot) throws {
+            try repository.commitRefresh(value, dailyUsage: value.todayRecord(for: .workbuddy2api, calendar: calendar))
+            store.updateTemporalPresentation(at: now)
+        }
+        func cached(_ report: WorkBuddyReport?) -> ProviderSnapshot {
+            ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
+                requestCount: monthly.requestCount, capabilities: monthly.capabilities, freshness: .partial,
+                fetchedAt: now, rate: rate, creditMetrics: monthly.creditMetrics, subAccounts: monthly.subAccounts,
+                workBuddy: report)
+        }
+        for value in [monthly, cached(monthly.workBuddy)] {
+            try display(value)
+            try workBuddyVerify(store.health(for: account.id).freshness == .fresh && store.accounts.first?.status == .ok &&
+                store.dashboardAccounts.first?.status == .ok && !store.hasAnyWarning,
+                "Month coverage alone must not flag the gateway, child, or menu bar, including cached reports")
+        }
+        store.updateTemporalPresentation(at: now.addingTimeInterval(86400))
+        try workBuddyVerify(store.health(for: account.id).freshness == .stale && store.hasAnyWarning, "Expired cache still warns")
+        let reauth = try await snapshot(auth: "reauth")
+        try display(reauth)
+        try workBuddyVerify(store.dashboardAccounts.first?.status == .error("需要重新登录") && store.hasAnyWarning,
+            "A real child authentication problem remains visible")
+        let day = try await snapshot(since: "2026-03-09T09")
+        let mismatch = try await snapshot(available: 99)
+        var storage = monthly.workBuddy
+        storage?.month?.storageWarning = true
+        var reset = monthly.workBuddy
+        reset?.issue = .reset
+        for value in [day, mismatch, cached(storage), cached(reset)] {
+            try display(value)
+            try workBuddyVerify(value.freshness == .partial && store.health(for: account.id).freshness == .partial &&
+                store.accounts.first?.status == .warning("部分指标不可用") && store.hasAnyWarning,
+                "Daily coverage, unverified balance, storage and recorder errors must still warn")
+        }
+        print("PASSED: panel monthly coverage isolated from account health, child and menu warnings")
+    }
+
+    @MainActor private static func verifyInitialBackfill(gateway: AccountConfiguration, status: Data,
+                                                         calendar: Calendar, now: Date) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("relay-initial-backfill-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("relay-local-v1.json")
-        let gateway = AccountConfiguration(displayName: "Panel", providerKind: .workbuddy2api,
-            siteOrigin: URL(string: "https://panel.invalid")!, credentialReference: "local-reference",
-            isHidden: true, groupName: "test", isPinned: true, sortOrder: 2, createdAt: now, updatedAt: now)
-        let other = AccountConfiguration(displayName: "Other", providerKind: .pipio,
-            siteOrigin: URL(string: "https://other.invalid")!, isEnabled: false, createdAt: now, updatedAt: now)
-        let cash = MoneyValue(amount: 9, currency: .cny)
-        let snapshot = ProviderSnapshot(accountID: other.id, balance: cash, todaySpend: cash, monthSpend: nil,
-            requestCount: nil, capabilities: [.balance], freshness: .fresh, fetchedAt: now,
-            rate: AccountRate(accountID: other.id, source: .providerNativeCurrency, nativeCurrency: .cny, fetchedAt: now))
-        let usage = DailyUsageRecord(accountID: other.id, day: calendar.startOfDay(for: now), spend: cash, updatedAt: now)
-        let oldUsage = DailyUsageRecord(accountID: gateway.id, day: usage.day, spend: cash, updatedAt: now)
-        let settings = RelaySettings(historyRetention: .forever)
-        let deleted = [UUID(): now]
-        let seed = RelaySyncData(schemaVersion: 2, accounts: [other, gateway], snapshots: [snapshot],
-            dailyUsage: [oldUsage, usage], settings: settings, settingsUpdatedAt: now, deletedAccountIDs: deleted)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        var old = try JSONSerialization.jsonObject(with: encoder.encode(seed)) as! [String: Any]
-        old.removeValue(forKey: "exportedAt")
-        old["cleanupReferences"] = ["pending-cleanup"]
-        var snapshots = old["snapshots"] as! [[String: Any]]
-        snapshots.insert(["accountID": gateway.id.uuidString, "workBuddyStats": ["total": ["credit": 9]],
-                          "subAccounts": [["manualDisabled": false]]], at: 0)
-        old["snapshots"] = snapshots
-        let original = try JSONSerialization.data(withJSONObject: old)
-        try original.write(to: url)
-        let repo = try FileLocalRepository(fileURL: url)
-        let data = try repo.syncData()
-        let pending = try repo.pendingCredentialCleanup()
-        let bytes = try Data(contentsOf: url)
-        let object = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
-        try workBuddyVerify(object["schemaVersion"] as? Int == 3 && data.accounts == seed.accounts &&
-            data.settings == settings && data.settingsUpdatedAt == now && data.deletedAccountIDs == deleted &&
-            pending == ["pending-cleanup"] && data.snapshots == [snapshot] && data.dailyUsage == [usage],
-            "Upgrade must preserve accounts, credential references and non-panel data")
-        try workBuddyVerify(!String(decoding: bytes, as: UTF8.self).contains("workBuddyStats"), "Legacy counters removed")
+        try FileLocalRepository(fileURL: url).upsertAccount(gateway)
         let reopened = try FileLocalRepository(fileURL: url)
-        let unchanged = try Data(contentsOf: url)
-        try workBuddyVerify(unchanged == bytes, "Upgrade runs only once")
         let credentials = InMemoryCredentialStore()
         try await credentials.save(ProviderCredential(secret: "fixture"), reference: gateway.credentialReference)
         let client = WorkBuddyFixtureClient(statusPayloads: [status, status, status, status], codes: [403, 200, 501])
@@ -218,7 +243,7 @@ enum WorkBuddy2APIContractChecks {
             calendar: calendar, clock: RefreshClock(now: { now }))
         let first = await coordinator.refreshAll()
         try workBuddyVerify(first.count == 1 && first.first?.snapshot?.workBuddy?.issue == .denied,
-                            "A failed usage read leaves the migrated account ready to retry")
+                            "A failed usage read leaves the configured gateway ready to retry")
         let partial = await coordinator.refreshAll()
         let interim = try reopened.dailyUsage(accountID: gateway.id)
         try workBuddyVerify(partial.first?.snapshot?.workBuddy?.issue == .unsupported && interim.count == 1 &&
@@ -234,8 +259,8 @@ enum WorkBuddy2APIContractChecks {
         let requests = await client.requests.count
         try workBuddyVerify(requests == 17 && days.count == 7 &&
             days.allSatisfy { $0.spend == nil && $0.workBuddy?.totals.points == 0.5 },
-            "Repopulate the panel week once without mixing old deltas into refreshed usage")
-        print("PASSED: local v2 upgrade, preserved account bindings and other history, panel refresh and one-time backfill")
+            "Seed a week of panel usage once after the first successful refresh")
+        print("PASSED: panel refresh retries and initial seven-day backfill")
     }
 
     @MainActor private static func verifyDayClosure(account: AccountConfiguration, current: ProviderSnapshot,

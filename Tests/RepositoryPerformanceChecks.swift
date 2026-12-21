@@ -173,7 +173,7 @@ enum RepositoryPerformanceChecks {
             incomplete.removeValue(forKey: key)
             try reject(JSONSerialization.data(withJSONObject: incomplete), as: .corruptData)
         }
-        for version in [1, 4] {
+        for version in [1, 2, 4] {
             var invalid = object
             invalid["schemaVersion"] = version
             try reject(JSONSerialization.data(withJSONObject: invalid), as: .unsupportedVersion)

@@ -58,10 +58,10 @@ public struct WorkBuddy2APIAdapter: ProviderAdapter {
         if report.today != nil { capabilities.formUnion([.requestCount, .todayUsage]) }
         if report.today?.models != nil { capabilities.insert(.modelUsage) }
         if report.month != nil { capabilities.insert(.monthlyUsage) }
-        let partial = (!children.isEmpty && available == nil) || report.message != nil
+        let freshness = report.accountFreshness(hasVerifiedBalance: children.isEmpty || available != nil)
         return ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
             requestCount: report.today?.totals.requests, capabilities: capabilities,
-            freshness: partial ? .partial : .fresh, fetchedAt: now, rate: rate,
+            freshness: freshness, fetchedAt: now, rate: rate,
             creditMetrics: CreditMetrics(available: available, consumedToday: report.today?.totals.points),
             subAccounts: children, workBuddy: report)
     }

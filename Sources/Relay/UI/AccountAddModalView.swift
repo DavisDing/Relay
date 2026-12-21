@@ -307,7 +307,7 @@ public struct AccountAddModalView: View {
     private func probeDescription(_ snapshot: ProviderSnapshot) -> String {
         if let children = snapshot.subAccounts {
             let points = snapshot.creditMetrics?.available.map { RelayNumberFormatter.decimal($0) } ?? "--"
-            let usage = snapshot.workBuddy?.message ?? (snapshot.workBuddy?.today == nil ? "用量不可用" : "用量可读")
+            let usage = snapshot.workBuddy?.healthMessage ?? (snapshot.workBuddy?.today == nil ? "用量不可用" : "用量可读")
             return "已连接 · \(children.count) 个账号 · 可用积分 \(points) · \(usage)"
         }
         let balance = snapshot.balance.map { "余额 \(RelayNumberFormatter.money($0.amount, currency: $0.currency))" } ?? "余额 --"

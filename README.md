@@ -150,7 +150,7 @@ Sources/Relay/
 
 ### 本地文件
 
-**升级提示**　首次打开本地 schema 2 业务库时，Relay 会自动升级至 schema 3。保留账户、凭据关联、设置和其他供应商的历史，无需移走旧库或重填密钥。旧网关快照和按进程差分的积分记录会随原子替换清除。启用的网关会重新请求面板数据，首次正常取得用量后自动补齐近 7 日，可在编辑网关中回填近 30 日。升级失败时原文件保留。同步和备份仍要求 schema 2，旧同步与备份文件不会自动转换。
+**升级提示**　当前版本只读写 schema 3 本地业务库。已经用 Relay 0.1.80 完成迁移的用户和新用户可直接使用。若仍使用 schema 2 本地库，请先用 0.1.80 打开并确认账户加载成功，再升级。当前版本遇到旧库会保留原文件并提示版本不受支持。同步与备份仍使用独立的 schema 2。
 
 - 业务数据：`~/Library/Application Support/cloud.dinghao.relay/relay-local-v1.json`
 - 凭据数据：`~/Library/Application Support/cloud.dinghao.relay/relay-credentials-v1.json`

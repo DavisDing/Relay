@@ -118,9 +118,9 @@ public enum LocalRepositoryError: LocalizedError, Equatable, Sendable {
 /// part of this schema and are referenced only by a stable account UUID.
 @MainActor
 public final class FileLocalRepository: LocalRepository {
-    private struct State: Codable, Equatable {
+    private struct State: Codable {
         static let currentSchemaVersion = 3
-        var schemaVersion: Int
+        let schemaVersion: Int
         var accounts: [AccountConfiguration]
         var snapshots: [ProviderSnapshot]
         var dailyUsage: [DailyUsageRecord]
@@ -147,43 +147,19 @@ public final class FileLocalRepository: LocalRepository {
             self.deletedAccountIDs = deletedAccountIDs
         }
 
-        private struct RecordOwner: Decodable { let accountID: UUID }
-
         enum CodingKeys: String, CodingKey { case schemaVersion, accounts, snapshots, dailyUsage, settings, settingsUpdatedAt, deletedAccountIDs, cleanupReferences }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
-            guard schemaVersion == Self.currentSchemaVersion || schemaVersion == 2 else {
+            guard schemaVersion == Self.currentSchemaVersion else {
                 throw LocalRepositoryError.unsupportedVersion
             }
             do { settings = try c.decode(RelaySettings.self, forKey: .settings) }
             catch is RelaySettings.UnsupportedVersion { throw LocalRepositoryError.unsupportedVersion }
             accounts = try c.decode([AccountConfiguration].self, forKey: .accounts)
-            if schemaVersion == 2 {
-                // Only the previous local file is eligible. Its gateway snapshots
-                // and CNY deltas cannot represent panel usage. Route by owner
-                // before decoding, so no legacy provider models are needed.
-                let owners = Set(accounts.map(\.id))
-                guard owners.count == accounts.count else { throw LocalRepositoryError.corruptData }
-                let gateways = Set(accounts.filter { $0.providerKind == .workbuddy2api }.map(\.id))
-                func retained<T: Decodable>(_ type: T.Type, forKey key: CodingKeys) throws -> [T] {
-                    var items = try c.nestedUnkeyedContainer(forKey: key)
-                    var values: [T] = []
-                    while !items.isAtEnd {
-                        let item = try items.superDecoder()
-                        let owner = try RecordOwner(from: item).accountID
-                        guard owners.contains(owner) else { throw LocalRepositoryError.corruptData }
-                        if !gateways.contains(owner) { values.append(try T(from: item)) }
-                    }
-                    return values
-                }
-                snapshots = try retained(ProviderSnapshot.self, forKey: .snapshots)
-                dailyUsage = try retained(DailyUsageRecord.self, forKey: .dailyUsage)
-            } else {
-                snapshots = try c.decode([ProviderSnapshot].self, forKey: .snapshots)
-                dailyUsage = try c.decode([DailyUsageRecord].self, forKey: .dailyUsage)
-            }
+            snapshots = try c.decode([ProviderSnapshot].self, forKey: .snapshots)
+            dailyUsage = try c.decode([DailyUsageRecord].self, forKey: .dailyUsage)
             guard RelaySyncData.validPanelUsage(accounts: accounts, snapshots: snapshots, records: dailyUsage) else {
                 throw LocalRepositoryError.corruptData
             }
@@ -195,7 +171,6 @@ public final class FileLocalRepository: LocalRepository {
 
     private let fileURL: URL
     private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
     private var state: State
     private var historyByAccount: [UUID: [DailyUsageRecord]] = [:]
     /// Aggregate, process-local observations only; never encoded or synced.
@@ -214,8 +189,6 @@ public final class FileLocalRepository: LocalRepository {
         encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
 
         let data: Data?
         do { data = try Data(contentsOf: resolvedURL) }
@@ -225,19 +198,8 @@ public final class FileLocalRepository: LocalRepository {
             do { try Self.applyOwnerOnlyPermissions(to: resolvedURL) }
             catch { throw LocalRepositoryError.unreadable }
             do {
-                var loaded = try decoder.decode(State.self, from: data)
+                state = try Self.decodeState(data)
                 loadedBytes = data.count
-                if loaded.schemaVersion == 2 {
-                    loaded.schemaVersion = State.currentSchemaVersion
-                    let replacement = try encoder.encode(loaded)
-                    guard try decoder.decode(State.self, from: replacement) == loaded else {
-                        throw LocalRepositoryError.corruptData
-                    }
-                    do { try PrivateFileWriter.write(replacement, to: resolvedURL, replacing: data) }
-                    catch { throw LocalRepositoryError.unavailable }
-                    loadedBytes = replacement.count
-                }
-                state = loaded
             } catch let error as LocalRepositoryError {
                 throw error
             } catch { throw LocalRepositoryError.corruptData }
@@ -256,6 +218,12 @@ public final class FileLocalRepository: LocalRepository {
         return support.appendingPathComponent("cloud.dinghao.relay", isDirectory: true).appendingPathComponent("relay-local-v1.json")
     }
 
+    private static func decodeState(_ data: Data) throws -> State {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(State.self, from: data)
+    }
+
     /// Only a readable corrupt file is eligible. Unknown versions never downgrade.
     static func recoveryOriginal(at url: URL) throws -> Data {
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -263,9 +231,8 @@ public final class FileLocalRepository: LocalRepository {
               let size = attrs[.size] as? NSNumber, size.intValue <= 64 * 1_024 * 1_024 else { throw LocalRepositoryError.unreadable }
         let bytes = try Data(contentsOf: url)
         guard bytes.count <= 64 * 1_024 * 1_024 else { throw LocalRepositoryError.unreadable }
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         do {
-            _ = try decoder.decode(State.self, from: bytes)
+            _ = try decodeState(bytes)
             throw DataTransferError.stalePreview
         } catch let error as LocalRepositoryError { throw error }
         catch let error as DataTransferError { throw error }
