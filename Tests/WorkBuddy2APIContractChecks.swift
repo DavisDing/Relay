@@ -12,7 +12,11 @@ private actor WorkBuddyFixtureClient: HTTPClient {
     private var statusPayloads: [Data]
     private(set) var requests: [URLRequest] = []
 
-    init(statusPayloads: [Data]) {
+    private let wrongWindow: Bool
+    private var codes: [Int]
+    init(statusPayloads: [Data], codes: [Int] = [], wrongWindow: Bool = false) {
+        self.wrongWindow = wrongWindow
+        self.codes = codes
         self.statusPayloads = statusPayloads
     }
 
@@ -26,9 +30,25 @@ private actor WorkBuddyFixtureClient: HTTPClient {
             }
             let payload = statusPayloads.removeFirst()
             return (payload, response(for: url))
-        case "/v1/stats":
-            let payload = Data(#"{"since":"2026-09-24T00:00:00Z","total":{"requests":2,"success":2,"failed":0,"streaming":0,"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"cache_hit_tokens":0,"cache_miss_tokens":0,"cache_write_tokens":0,"credit":1.5},"models":[]}"#.utf8)
-            return (payload, response(for: url))
+        case "/healthz":
+            return (Data(#"{"service":"workbuddy2api"}"#.utf8), HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!)
+        case "/panel/api/usage":
+            let code = codes.isEmpty ? 200 : codes.removeFirst()
+            let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: ["Retry-After": "42"])!
+            guard code == 200, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  items.map(\.name) == ["from", "to"] else { return (Data(), response) }
+            let dates = items.map { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double($0.value!)!)) }
+            let metrics: [String: Any] = ["requests": 3, "errors": 1, "prompt_tokens": 1600, "completion_tokens": 400,
+                "total_tokens": 2000, "cache_hit_tokens": 1, "cache_miss_tokens": 3, "cache_hit_rate": 25,
+                "credits": 0.5, "credit_samples": 2, "credit_tokens": 1000]
+            var model = metrics
+            model["key"] = "panel-model"
+            let payload: [String: Any] = ["window_from": wrongWindow ? dates[1] : dates[0], "window_to": dates[1],
+                "since": "2020-01-01T00", "totals": metrics, "by_model": [model],
+                "by_account": [["key": "a-1", "realm": "cn", "requests": 2, "credits": 0, "credit_samples": 1],
+                               ["key": "removed", "requests": 1, "credits": 0.5, "credit_samples": 1]],
+                "last_error": "", "secret": "never-store-this"]
+            return (try JSONSerialization.data(withJSONObject: payload), response)
         default:
             throw WorkBuddyCheckFailure(description: "unexpected endpoint " + url.path)
         }
@@ -40,72 +60,179 @@ private actor WorkBuddyFixtureClient: HTTPClient {
 }
 
 enum WorkBuddy2APIContractChecks {
-    static func run() async throws {
-        let first = Data(#"{"accounts":[{"uid":"a-1","nickname":"alpha","credits":100,"disabled":false,"cooling":false,"reason":"账户调用失败"}]}"#.utf8)
-        let second = Data(#"{"accounts":[{"uid":"a-1","nickname":"alpha","credits":125,"disabled":false,"cooling":false}]}"#.utf8)
-        let client = WorkBuddyFixtureClient(statusPayloads: [first, second])
+    @MainActor static func run() async throws {
+        let status = Data(#"""
+        {"credits":{"available":100,"snapshot":999},"accounts":[
+          {"uid":"a-1","realm":"cn","nickname":"alpha","credits":100,"credits_total":200,"paused":true,
+           "disabled":false,"cooling":false,"auth_state":"ok","credits_earliest_expiry":"2027-01-10T12:00:00+08:00"},
+          {"uid":"b","credits":0,"credits_raw":899,"disabled":true,"auth_state":"reauth","cooling":false}]}
+        """#.utf8)
+        let client = WorkBuddyFixtureClient(statusPayloads: [status, status])
         let adapter = WorkBuddy2APIAdapter(client: client)
-        let account = AccountConfiguration(
-            displayName: "WorkBuddy fixture",
-            providerKind: .workbuddy2api,
-            siteOrigin: URL(string: "https://gateway.example.invalid")!
-        )
-        let credential = ProviderCredential(secret: "fixture-token")
-        let rate = AccountRate(
-            accountID: account.id,
-            source: .providerNativeCurrency,
-            nativeCurrency: .cny,
-            fetchedAt: Date(),
-            expiresAt: nil
-        )
-
-        let firstSnapshot = try await adapter.fetchSnapshot(
-            for: account, credential: credential, rate: rate, now: Date(), calendar: .current
-        )
-        let secondSnapshot = try await adapter.fetchSnapshot(
-            for: account, credential: credential, rate: rate, now: Date(), calendar: .current
-        )
-        let firstPoints = firstSnapshot.subAccounts?.first?.availablePoints
-        let secondPoints = secondSnapshot.subAccounts?.first?.availablePoints
-        try workBuddyVerify(firstPoints == Decimal(100), "first status response was not decoded")
-        try workBuddyVerify(secondPoints == Decimal(125), "manual refresh did not use the newer status response")
-        try workBuddyVerify(firstSnapshot.requestCount == 2, "stats request count was not decoded")
-        try workBuddyVerify(firstSnapshot.workBuddyStats?.total.credit == Decimal(string: "1.5"), "stats credit was not decoded")
-        try workBuddyVerify(firstSnapshot.capabilities.contains(.requestCount), "stats request-count capability was not set")
-        try workBuddyVerify(firstSnapshot.capabilities.contains(.modelUsage), "stats model-usage capability was not set")
-        try workBuddyVerify(firstSnapshot.subAccounts?.first?.statusMessage == "账户调用失败", "sub-account failure reason was not preserved")
-        let persisted = try JSONDecoder().decode(ProviderSnapshot.self, from: JSONEncoder().encode(firstSnapshot))
-        try workBuddyVerify(persisted.subAccounts?.first?.consecutiveFailures == nil, "An omitted failure streak stays unknown")
-        let counter = firstSnapshot.workBuddyStats!.total
-        let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(counter)) as! [String: Any]
-        for key in fields.keys {
-            var incomplete = fields
-            incomplete.removeValue(forKey: key)
-            do {
-                _ = try JSONDecoder().decode(WorkBuddyStatsCounter.self, from: JSONSerialization.data(withJSONObject: incomplete))
-                throw WorkBuddyCheckFailure(description: "Accepted counter without \(key)")
-            } catch DecodingError.keyNotFound(let missing, _) {
-                try workBuddyVerify(missing.stringValue == key, "Wrong missing counter field")
-            }
-        }
-
+        let account = AccountConfiguration(displayName: "Panel", providerKind: .workbuddy2api,
+            siteOrigin: URL(string: "https://gateway.example.invalid/panel/?ignore=1")!)
+        let credential = ProviderCredential(secret: "offline-only")
+        let rate = try await adapter.fetchAccountRate(for: account, credential: credential)
+        try await adapter.validateAccount(account, credential: credential)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = ISO8601DateFormatter().date(from: "2026-03-09T12:00:00Z")!
+        let current = try await adapter.fetchSnapshot(for: account, credential: credential, rate: rate,
+                                                       now: now, calendar: calendar)
+        try workBuddyVerify(current.creditMetrics?.available == 100 && current.balance == nil && current.todaySpend == nil,
+                            "Paused credits count, disabled credits_raw and monetary balance do not")
+        try workBuddyVerify(current.subAccounts?.first?.paused == true && current.subAccounts?.first?.panelInfo?.total == 200
+            && current.subAccounts?.first?.panelInfo?.expiry != nil, "Panel details")
+        let today = current.workBuddy?.today
+        try workBuddyVerify(today?.from == calendar.startOfDay(for: now) && current.workBuddy?.month?.from ==
+            calendar.dateInterval(of: .month, for: now)?.start && current.workBuddy?.month?.models == nil, "Day and month windows")
+        try workBuddyVerify(today?.metrics(uid: "a-1")?.points == 0 && today?.metrics(uid: "a-1", realm: "global") == nil
+            && today?.metrics(uid: "missing") == nil, "Known zero and UID isolation")
+        try workBuddyVerify(WorkBuddyMetrics(requests: 1, credits: 0, creditSamples: 0).points == nil,
+                            "No credit samples cannot imply zero")
+        let row = ModelAnalysisService.analyze(DailyModelUsageService.panelModels(today) ?? []).rows.first
+        try workBuddyVerify(row?.unitAmount == 500 && row?.item.cacheHitRate == Decimal(string: "0.25")
+                && row?.spendShare == nil && row?.costPerMillionTokens == nil, "Sample denominator, cache ratio, partial share")
+        let history = try await adapter.fetchDailyUsage(for: account, credential: credential, rate: rate,
+            endingAt: now, days: 7, calendar: calendar)
+        try workBuddyVerify(history.count == 6 && history.first?.workBuddy?.to == calendar.startOfDay(for: now).addingTimeInterval(-1)
+            && history[0].workBuddy!.to.timeIntervalSince(history[0].day) == 23 * 3600 - 1, "Closed local day handles DST")
         let requests = await client.requests
-        let statusRequests = requests.filter { $0.url?.path == "/status" }
-        let statsRequests = requests.filter { $0.url?.path == "/v1/stats" }
-        try workBuddyVerify(statusRequests.count == 2, "expected one fresh status request per snapshot")
-        try workBuddyVerify(statsRequests.count == 2, "expected one fresh stats request per snapshot")
-        try workBuddyVerify(requests.allSatisfy { ($0.httpMethod ?? "GET").uppercased() == "GET" },
-                           "workbuddy2api refresh must remain read-only")
-        try workBuddyVerify(requests.allSatisfy { $0.url?.path.contains("/admin/accounts/") == false },
-                           "refresh must not call sub-account management endpoints")
-        for request in statusRequests + statsRequests {
-            try workBuddyVerify(request.cachePolicy == .reloadIgnoringLocalCacheData, "status request must bypass URL loading cache")
-            try workBuddyVerify(request.value(forHTTPHeaderField: "Cache-Control") == "no-cache", "status request must send Cache-Control: no-cache")
-            try workBuddyVerify(request.value(forHTTPHeaderField: "Pragma") == "no-cache", "status request must send Pragma: no-cache")
+        try workBuddyVerify(requests.count == 11 && requests.allSatisfy { $0.httpMethod == "GET" }, "Read-only routes")
+        for request in requests {
+            let path = request.url!.path
+            try workBuddyVerify(["/status", "/healthz", "/panel/api/usage"].contains(path), "Only approved paths")
+            let auth = request.value(forHTTPHeaderField: "Authorization")
+            if path == "/healthz" { try workBuddyVerify(auth == nil, "No credentials on health"); continue }
+            try workBuddyVerify(auth == "Bearer offline-only" && request.cachePolicy == .reloadIgnoringLocalCacheData
+                    && request.value(forHTTPHeaderField: "Cache-Control") == "no-cache", "Fresh authenticated GET")
+            let redirect = URLRequest(url: URL(string: "https://gateway.example.invalid/panel/api/config")!)
+            try workBuddyVerify(ProviderRedirectPolicy.redirectedRequest(original: request, proposed: redirect) == nil,
+                                "Same-origin redirects cannot expand panel access")
         }
-        print("PASSED: workbuddy2api manual refresh requests fresh credits and stats")
+        for (code, expected) in [(403, WorkBuddyReport.Issue.denied), (404, .unsupported), (429, .limited), (500, .unavailable)] {
+            let failed = WorkBuddyFixtureClient(statusPayloads: [status], codes: [code])
+            let partial = try await WorkBuddy2APIAdapter(client: failed).fetchSnapshot(for: account,
+                credential: credential, rate: rate, now: now, calendar: calendar)
+            let sent = await failed.requests.count
+            try workBuddyVerify(partial.creditMetrics?.available == 100 && partial.workBuddy?.issue == expected
+                && partial.workBuddy?.today == nil && sent == 2, "Usage failure retains balance and stops requests")
+            if code == 429 { try workBuddyVerify(partial.workBuddy?.retryAfter == 42, "Optional Retry-After") }
+        }
+        let mismatched = WorkBuddyFixtureClient(statusPayloads: [status], wrongWindow: true)
+        let badEcho = try await WorkBuddy2APIAdapter(client: mismatched).fetchSnapshot(for: account,
+            credential: credential, rate: rate, now: now, calendar: calendar)
+        try workBuddyVerify(badEcho.workBuddy?.issue == .invalid && badEcho.creditMetrics?.available == 100,
+                            "A substituted time window cannot masquerade as today's usage")
+        let empty = Data(#"{"accounts":[],"credits":{"available":0}}"#.utf8)
+        let emptyAdapter = WorkBuddy2APIAdapter(client: WorkBuddyFixtureClient(statusPayloads: [empty, empty], codes: [200, 501]))
+        try await emptyAdapter.validateAccount(account, credential: credential)
+        let emptyPool = try await emptyAdapter.fetchSnapshot(for: account, credential: credential, rate: rate,
+                                                              now: now, calendar: calendar)
+        try workBuddyVerify(emptyPool.subAccounts == [] && emptyPool.workBuddy?.today != nil &&
+            emptyPool.workBuddy?.month == nil && emptyPool.workBuddy?.issue == .unsupported,
+            "An empty pool may have daily history even when the month request fails")
+        let duplicate = Data(#"{"accounts":[{"uid":"a","disabled":false,"cooling":false},{"uid":"a","disabled":true,"cooling":false}]}"#.utf8)
+        do {
+            try await WorkBuddy2APIAdapter(client: WorkBuddyFixtureClient(statusPayloads: [duplicate]))
+                .validateAccount(account, credential: credential)
+            throw WorkBuddyCheckFailure(description: "Duplicate status UID accepted")
+        } catch ProviderError.incompatibleResponse {}
+        var saved = account
+        saved.siteOrigin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        try await verifyBackfill(account: saved, current: current, calendar: calendar)
+        try await verifyDayClosure(account: saved, current: current, calendar: calendar, status: status)
+        let data = RelaySyncData(accounts: [saved], snapshots: [current], dailyUsage: history, settings: RelaySettings())
+        let bytes = try DataTransferService.exportBackup(data)
+        let restored = try DataTransferService.decodeBackup(bytes)
+        var old = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        old["schemaVersion"] = 1
+        do {
+            _ = try DataTransferService.decodeBackup(JSONSerialization.data(withJSONObject: old))
+            throw WorkBuddyCheckFailure(description: "Old backup schema was accepted")
+        } catch DataTransferError.unsupportedVersion {}
+        let oldSync = RelaySyncData(schemaVersion: 1, accounts: [saved], snapshots: [], dailyUsage: [], settings: RelaySettings())
+        do {
+            _ = try SyncMerge.merge(data, oldSync)
+            throw WorkBuddyCheckFailure(description: "Old sync schema was accepted")
+        } catch LocalRepositoryError.unsupportedVersion {}
+        let csv = try DataTransferService.exportUsageCSV(data, from: history.last!.day, through: now)
+        try workBuddyVerify(restored.dailyUsage.first?.workBuddy == history.first?.workBuddy &&
+            !String(decoding: bytes, as: UTF8.self).contains("never-store-this") &&
+            !String(decoding: csv, as: UTF8.self).contains("workbuddy2api"), "Typed backup roundtrip, no raw fields or monetary CSV")
+        print("PASSED: panel aggregated usage, UID scope, DST, sample costs, permissions, redirects and storage")
         try verifyWorkBuddyURLBoundary()
         try await verifySubAccountFailures()
+    }
+
+    @MainActor private static func verifyDayClosure(account: AccountConfiguration, current: ProviderSnapshot,
+                                                   calendar: Calendar, status: Data) async throws {
+        let repository = InMemoryLocalRepository()
+        let credentials = InMemoryCredentialStore()
+        try repository.upsertAccount(account)
+        try await credentials.save(ProviderCredential(secret: "fixture"), reference: account.credentialReference)
+        let yesterday = current.todayRecord(for: account.providerKind, calendar: calendar)!
+        try repository.commitRefresh(current, dailyUsage: yesterday)
+        let now = calendar.date(byAdding: .day, value: 1, to: current.fetchedAt)!
+        let client = WorkBuddyFixtureClient(statusPayloads: [status, status, status], codes: [403])
+        let coordinator = RefreshCoordinator(repository: repository, credentialStore: credentials,
+            adapters: ProviderAdapterRegistry(adapters: [WorkBuddy2APIAdapter(client: client)]),
+            calendar: calendar, clock: RefreshClock(now: { now }))
+        let denied = await coordinator.refresh(accountID: account.id)
+        try workBuddyVerify(denied.snapshot?.workBuddy?.issue == .denied &&
+            denied.snapshot?.workBuddy?.month == current.workBuddy?.month &&
+            coordinator.historyBackfillStates[account.id] == nil,
+            "The first status-only refresh must preserve monthly cache without starting history")
+        let success = await coordinator.refresh(accountID: account.id)
+        for _ in 0..<30000 {
+            if coordinator.historyBackfillStates[account.id]?.isActive == false { break }
+            await Task.yield()
+        }
+        let history = try repository.dailyUsage(accountID: account.id, limit: nil)
+        let closed = history.first { $0.id == yesterday.id }?.workBuddy
+        try workBuddyVerify(success.isSuccess && history.count == 2 &&
+            coordinator.historyBackfillStates[account.id]?.phase == .completed &&
+            closed?.to == calendar.startOfDay(for: now).addingTimeInterval(-1),
+            "First successful day query closes yesterday after midnight failure")
+        _ = await coordinator.refresh(accountID: account.id)
+        let requests = await client.requests
+        try workBuddyVerify(requests.count == 9, "Ordinary same-day refresh must not query yesterday again")
+    }
+
+    @MainActor private static func verifyBackfill(account: AccountConfiguration, current: ProviderSnapshot,
+                                                 calendar: Calendar) async throws {
+        let repository = InMemoryLocalRepository()
+        let credentials = InMemoryCredentialStore()
+        try repository.upsertAccount(account)
+        try await credentials.save(ProviderCredential(secret: "fixture"), reference: account.credentialReference)
+        let today = current.todayRecord(for: account.providerKind, calendar: calendar)!
+        try repository.commitRefresh(current, dailyUsage: today)
+        let now = current.fetchedAt
+        for (days, codes) in [(7, [200, 403]), (7, []), (30, [])] {
+            let client = WorkBuddyFixtureClient(statusPayloads: [], codes: codes)
+            let coordinator = RefreshCoordinator(repository: repository, credentialStore: credentials,
+                adapters: ProviderAdapterRegistry(adapters: [WorkBuddy2APIAdapter(client: client)]),
+                calendar: calendar, clock: RefreshClock(now: { now }))
+            coordinator.startHistoryBackfill(accountID: account.id, days: days)
+            for _ in 0..<30000 {
+                if coordinator.historyBackfillStates[account.id]?.isActive == false { break }
+                await Task.yield()
+            }
+            let records = try repository.dailyUsage(accountID: account.id, limit: nil)
+            let state = coordinator.historyBackfillStates[account.id]
+            let requests = await client.requests.count
+            if codes.isEmpty {
+                try workBuddyVerify(state?.phase == .completed && requests == days - 1 && records.count == days
+                    && state?.availableDays == days - 1 && records.allSatisfy {
+                        $0.spend == nil && $0.workBuddy?.metrics(uid: "a-1")?.points == 0 &&
+                            $0.workBuddy?.models?.first?.key == "panel-model"
+                    }, "Backfill must preserve daily UID and model dimensions")
+            } else {
+                try workBuddyVerify(state?.phase == .failed && requests == 2 && records.count == 1,
+                    "A failed day cannot commit the preceding batch")
+            }
+            try workBuddyVerify(records.first(where: { $0.id == today.id }) == today, "Today's record is protected")
+        }
     }
 
     private static func verifyWorkBuddyURLBoundary() throws {
@@ -127,13 +254,13 @@ enum WorkBuddy2APIContractChecks {
         func payload(failures: Int) throws -> Data {
             let children: [[String: Any]] = (1...5).map { index in
                 ["uid": "fixture-\(index)", "nickname": "Child \(index)", "credits": 100,
-                 "disabled": false, "manual_disabled": false, "cooling": false,
+                 "disabled": false, "auth_state": "ok", "cooling": false,
                  "consecutive_fails": index == 4 ? failures : 0,
                  "last_err": "retained historical error", "err_total": 3]
             }
             // Reproduce the observed contract: healthy includes a child with a
             // nonzero failure streak; last_err remains populated after recovery.
-            return try JSONSerialization.data(withJSONObject: ["healthy": 5, "total": 5, "accounts": children])
+            return try JSONSerialization.data(withJSONObject: ["healthy": 5, "total": 5, "credits": ["available": 500], "accounts": children])
         }
         let failing = try payload(failures: 2)
         let recovered = try payload(failures: 0)

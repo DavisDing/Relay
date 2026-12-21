@@ -10,7 +10,11 @@ public enum ModelAnalysisSort: String, CaseIterable, Identifiable, Sendable {
 public struct ModelAnalysisRow: Identifiable, Sendable {
     public let item: ModelUsageItem
     public let spendShare: Decimal?
-    public let costPerMillionTokens: MoneyValue?
+    public let unitAmount: Decimal?
+    public var costPerMillionTokens: MoneyValue? {
+        guard let unitAmount, let currency = item.currency else { return nil }
+        return MoneyValue(amount: unitAmount, currency: currency)
+    }
     public var id: String { item.id }
 }
 
@@ -21,9 +25,10 @@ public struct ModelAnalysisResult: Sendable {
 
 public enum ModelAnalysisService {
     public static func analyze(_ items: [ModelUsageItem], sort: ModelAnalysisSort = .spend, topFive: Bool = false) -> ModelAnalysisResult {
-        var totals: [Currency: Decimal] = [:]
+        var totals: [Currency?: Decimal] = [:]
         var hasUnknown = false
         for item in items {
+            if item.partial { hasUnknown = true }
             if let value = validCost(item.cost) { totals[item.currency, default: 0] += value }
             else { hasUnknown = true }
         }
@@ -40,7 +45,7 @@ public enum ModelAnalysisService {
             case .spend:
                 // Comparing raw USD and CNY amounts would manufacture a ranking.
                 // Group native currencies first; never apply an inferred rate.
-                if mixed && left.currency != right.currency { return left.currency.rawValue < right.currency.rawValue }
+                if mixed && left.currency != right.currency { return (left.currency?.rawValue ?? "") < (right.currency?.rawValue ?? "") }
                 let leftValue = validCost(left.cost), rightValue = validCost(right.cost)
                 if leftValue != rightValue {
                     if let leftValue, let rightValue { return leftValue > rightValue }
@@ -54,11 +59,12 @@ public enum ModelAnalysisService {
             let cost = validCost(item.cost)
             let total = totals[item.currency]
             let share = !hasUnknown && !mixed && (total ?? 0) > 0 ? cost.map { $0 / total! } : nil
-            let unitCost: MoneyValue?
-            if let cost, let count = validTokens(item.tokenCount), count > 0 {
-                unitCost = MoneyValue(amount: cost / Decimal(count) * 1_000_000, currency: item.currency)
+            let unitCost: Decimal?
+            let denominator = item.creditMetrics == nil ? item.tokenCount : item.creditMetrics?.creditTokens
+            if let cost, let count = validTokens(denominator), count > 0 {
+                unitCost = cost / Decimal(count) * 1_000_000
             } else { unitCost = nil }
-            return ModelAnalysisRow(item: item, spendShare: share, costPerMillionTokens: unitCost)
+            return ModelAnalysisRow(item: item, spendShare: share, unitAmount: unitCost)
         }
         return ModelAnalysisResult(rows: rows, hasMixedCurrencies: mixed)
     }

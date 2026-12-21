@@ -19,7 +19,7 @@ enum RepositoryPerformanceChecks {
     }
 
     private struct Seed: Encodable {
-        var schemaVersion = 2
+        var schemaVersion = 3
         var accounts: [AccountConfiguration]
         var snapshots: [ProviderSnapshot] = []
         var dailyUsage: [DailyUsageRecord]
@@ -128,7 +128,7 @@ enum RepositoryPerformanceChecks {
         try check(repository.performanceDiagnostics.fileBytes == Data(contentsOf: url).count, "Committed bytes reflect the written JSON")
         let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
         try check(Set(object.keys) == Set(["schemaVersion", "accounts", "snapshots", "dailyUsage", "settings", "deletedAccountIDs"]), "Neither index nor diagnostics may add JSON keys")
-        try check(object["schemaVersion"] as? Int == 2, "Current local schema is written")
+        try check(object["schemaVersion"] as? Int == 3, "Current local schema is written")
         let syncEncoder = JSONEncoder()
         let syncKeys = try JSONSerialization.jsonObject(with: syncEncoder.encode(repository.syncData())) as! [String: Any]
         try check(syncKeys["performanceDiagnostics"] == nil && syncKeys["historyByAccount"] == nil, "Diagnostics must not enter sync encoding")
@@ -173,7 +173,7 @@ enum RepositoryPerformanceChecks {
             incomplete.removeValue(forKey: key)
             try reject(JSONSerialization.data(withJSONObject: incomplete), as: .corruptData)
         }
-        for version in [1, 3] {
+        for version in [1, 2, 4] {
             var invalid = object
             invalid["schemaVersion"] = version
             try reject(JSONSerialization.data(withJSONObject: invalid), as: .unsupportedVersion)

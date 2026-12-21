@@ -2,7 +2,7 @@
 
 **版本**：v2.1
 **状态**：当前实现设计
-**最近整理**：2026-12-14（macOS 27 Liquid Glass、arm64 发布包精简、「接力」图标）
+**最近整理**：2026-12-21（workbuddy2api-panel 账户与用量方案）
 
 需求与验收见 [REQUIREMENT](REQUIREMENT.md)，长期事实和构建命令见 [AI_CONTEXT](AI_CONTEXT.md)；原始凭据方案见 [SECURITY_DESIGN](SECURITY_DESIGN.md)；该旧记录的删除顺序不代表现状，账户生命周期以本文和 REQUIREMENT 为准。
 
@@ -24,7 +24,7 @@
 
 - `MainPopoverView`：消费总览、站点折叠、搜索、分组、置顶排序与账户选择。`SiteAccountGroup` 仅做内存投影，不新增存储字段。
 - `AccountAddModalView` / `AccountEditModalView`：账户字段、预算、分组、置顶和凭据编辑。
-- `AccountDetailContainerView` / `AccountDetailView`：账户实时投影、固定近 7 日趋势、按日模型明细及明确口径的网关累计模型。
+- `AccountDetailContainerView` / `AccountDetailView`：账户实时投影、固定近 7 日趋势、按日模型明细及网关全账户范围标识。
 - `SettingsDataPage`：刷新、历史保留、月预算通知。
 - `SettingsSyncPage` + `DataTransferPanel`：iCloud 普通文件同步、备份摘要/恢复、配置迁移；备份列表与 CSV 筛选使用折叠区，错误和搬移待处理状态不折叠。
 - `SettingsShortcutsPage` + `SettingsBackupDirectoryPanel`：全局快捷键、通知权限/测试、登录项、iCloud 与备份目录选择/重新授权；复用原文件同步/备份服务；常规、数据与同步页不再提供重复的权限跳转按钮。
@@ -59,9 +59,9 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 - `AccountConfiguration` 必须包含账户 ID、名称、供应商、站点、凭据引用、启用、隐藏、置顶、排序、创建和更新时间。低余额阈值、手动汇率、月预算和分组可为空。
 - `ProviderSnapshot` 持久化余额、今日/月消费、请求量、模型使用、能力、数据新鲜度、账户汇率和 workbuddy2api 子账户。
-- `DailyUsageRecord` 保存账户级日消费及可选 `modelUsages`。nil 表示未知，空数组表示已知无模型。日模型随日记录原子持久化、同步和备份，CSV 仍只导出日消费。
+- `DailyUsageRecord` 保存账户级日消费及可选 `modelUsages`，或保存网关日用量 `workBuddy`。nil 表示未知，空数组表示已知无模型。日模型随日记录原子持久化、同步和备份，CSV 仍只导出日消费。
 - `RelaySettings` 当前 schema 1，包含数据刷新间隔、额度/汇率刷新周期、菜单栏今日消费、基础币种、默认低余额阈值、历史保留和同步开关。新建设置的额度和汇率刷新周期默认为每周。读取本地库、同步、配置和备份时均要求 `rateRefreshInterval` 存在。
-- `FileLocalRepository` 只读取本地 schema 2。账户、快照、日记录、设置和删除记录均为必填，设置修改时间和待清理凭据引用可省略。只有文件不存在时才初始化空库。同步与备份使用 `RelaySyncData` schema 1，配置使用 `RelayConfigurationArchive` schema 1。
+- `FileLocalRepository` 只读取本地 schema 3。账户、快照、日记录、设置和删除记录均为必填，设置修改时间和待清理凭据引用可省略。只有文件不存在时才初始化空库。同步与备份使用 `RelaySyncData` schema 2，配置使用 `RelayConfigurationArchive` schema 1。
 - 本机凭据文件使用 schema 1，每条 `ProviderCredential` 使用 schema 2；读取时额外接受紧邻前一版 schema 1，并在完整解码后把全部条目原子升级为 schema 2。未知版本或缺少必填秘密时拒绝载入和改写文件。DeepSeek 平台令牌仍可省略。便携 UUID 引用不是凭据正文；合并不能覆盖已保存的本机引用。
 - `RepositoryPerformanceDiagnostics` 与同步耗时只供运行期使用；本地历史按账户建立读取索引，写入仍全量 JSON 原子替换。
 - 当前格式只接受匹配的版本和完整的必填字段。本机凭据允许一次性从紧邻前一版升级；其他数据版本不匹配时拒绝降级和损坏库恢复。当前版本缺必填字段时按内容损坏处理。两种情况都保留原件。开发和回归使用新数据。
@@ -70,11 +70,11 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 | 文件/位置 | 当前格式与版本 | 内容/授权边界 |
 |---|---|---|
-| `~/Library/Application Support/cloud.dinghao.relay/relay-local-v1.json` | 本地 schema 2 | 账户、快照、日历史、设置、tombstone 和仅本机待清理引用，不含凭据正文 |
+| `~/Library/Application Support/cloud.dinghao.relay/relay-local-v1.json` | 本地 schema 3 | 账户、快照、日历史、设置、tombstone 和仅本机待清理引用，不含凭据正文 |
 | 同目录 `relay-credentials-v1.json` | 凭据 schema 2 | 仅本机秘密，禁止复制到同步/备份 |
-| 用户选定同步目录 `relay-sync-v1.json` | RelaySyncData schema 1 | 非秘密投影，credentialReference 重写为便携 UUID，同步开关关闭 |
+| 用户选定同步目录 `relay-sync-v1.json` | RelaySyncData schema 2 | 非秘密投影，credentialReference 重写为便携 UUID，同步开关关闭 |
 | 配置导出 JSON | `relay-configuration` schema 1 | 仅账户配置和 RelaySettings，不含历史/凭据/授权 |
-| 默认 `Application Support/Relay/Backups` 或所选父目录 `RelayBackups` | RelaySyncData schema 1 | 非秘密备份，创建/恢复前备份使用同一服务 |
+| 默认 `Application Support/Relay/Backups` 或所选父目录 `RelayBackups` | RelaySyncData schema 2 | 非秘密备份，创建/恢复前备份使用同一服务 |
 | UserDefaults | 各功能自己的本机键 | bookmark、外观、通知开关/去重、快捷键等，不随配置文件授权 |
 
 内部 JSON 日期采用 ISO 8601 编解码；`yyyyMMdd` 只是备份界面的显示格式，不改变 JSON 日期字段、CSV 日期或文件名。同步同一记录取更新时间较新者；时间按秒比较，同秒编辑用规范编码稳定裁决，同秒删除优先于编辑。日记录 ID 使用账户 UUID 与日桶时间戳，不添加旧草案中未实现的 ModelDailyUsage 表或设备写入者字段。
@@ -115,11 +115,9 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 余额固定调用 `https://api.deepseek.com/user/balance`。可选平台历史用量访问 `platform.deepseek.com` 的已封装用量接口，按 UTC+8 月份聚合；没有用户手动提供的 `userToken` 时只提供余额能力。
 
-### workbuddy2api
+### WorkBuddy2API Panel
 
-地址默认要求 HTTPS，仅允许 `localhost`、`127.0.0.1`、`::1` 的 loopback HTTP 例外，其他 HTTP 地址拒绝。读取网关 `status` 和可选 `v1/stats`，将子账户积分、状态、请求量和模型统计转换为统一快照。网关积分独立于金额汇总；累计统计的每日记录是采集间隔观测增量，无法还原离线各日真实消耗。Relay 不提供子账户远端启停，不调用网关管理写接口；子账户状态只读展示，Relay 自身账户启用/停用只控制本机采集和列表投影。
-
-子账户当前调用失败读取 `/status.accounts[].consecutive_fails`，大于零显示「连续失败 N 次」；不以网关级 `healthy` 或本次同步成功替代子账户状态。历史 `last_err`/`err_total` 可能在恢复后仍保留，不用于判定当前失败，也不保存原始 `last_err`。网关未返回连续失败次数时，子账户快照的 `consecutiveFailures` 为 nil。成功刷新返回零后清除失败提示，网关请求失败保留上次计数。进程累计统计可整体缺失，已保存的 `WorkBuddyStatsCounter` 必须包含所有计数和积分，缺项不得补零。首页、详情状态区、悬停和辅助功能文本复用 `AccountHealthPresentation`，分别标明子账户状态和网关同步；父网关错误/停用及子账户手动停用、系统停用、冷却仍优先。积分汇总维持可确认快照的独立口径。
+仅本机 loopback 允许 HTTP。Relay 只读访问 `/healthz`、`/status` 和 `/panel/api/usage`，按父网关与 UID 展示积分、状态和用量。日模型采用网关范围。详见第 6 节。
 
 ## 5. 刷新与原子提交
 
@@ -138,7 +136,7 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 - 默认全局并发 3，同一 scheme/host/port 的 origin 串行；历史补齐与正常刷新共用请求许可和原点冷却。
 - `Retry-After` 支持秒数和 HTTP 日期。等待退避的任务释放执行名额，未结束的非协作请求仍占名额。
 - 最后一个订阅者取消、删除、停用或编辑账户后，旧结果不能提交。
-- 刷新提交失败不推进快照、历史、网关累计基线或已发布完整数据；失败健康状态可更新。
+- 刷新提交失败不推进快照、历史、已发布完整数据；失败健康状态可更新。
 - 自动刷新逐账户投递，每账户最多一个定时订阅者；下一轮不等待长冷却账户结束，睡眠后不回放所有错过的周期。
 - `RelayStore` 完整读完账户/快照/详情历史后才发布，读取失败保留上次投影。隐藏/停用与详情存在性分别判断；临时不可用保留窗口，确认移除才返回首页。
 - `StorageAvailability` 区分启动故障与短暂供应商错误；故障态暂停刷新/同步并拒绝写入，重新读取成功后恢复。
@@ -152,50 +150,80 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 预算展示校验同月、同币和有效数值；通知另要求 fresh。Pipio 使用本机日历，DeepSeek 使用 UTC+8 公历。80% 和 100% 通知按账户、月份、币种和预算值持久化去重。
 
-`DailyModelUsageService` 按账户 ID 和供应商真实日期选择日模型，初始当天，`DailySpendPoint` 携带稳定记录 ID 和真实 `day`，`AdaptiveLineChart.onSelect` 回传趋势点后切换日期。Pipio 回填同时读取该日看板模型桶；DeepSeek 从平台按日、按模型用量/费用桶归集，今日快照使用当天模型而非月度模型。两者都只读取对应日期最新日记录的模型明细。缺记录或明细为 nil 时保持未知，不从快照补齐。workbuddy2api 模型展示改用明确标记的网关进程累计口径，详情页不再仅显示按日不支持提示；其累计模型仍不参与日模型选择。
+`DailyModelUsageService` 按账户 ID 和供应商真实日期选择日模型，初始当天，`DailySpendPoint` 携带稳定记录 ID 和真实 `day`，`AdaptiveLineChart.onSelect` 回传趋势点后切换日期。Pipio 回填同时读取该日看板模型桶；DeepSeek 从平台按日、按模型用量/费用桶归集，今日快照使用当天模型而非月度模型。两者都只读取对应日期最新日记录的模型明细。缺记录或明细为 nil 时保持未知，不从快照补齐。workbuddy2api 按所选日期读取网关模型，子账户合计单独按 UID 读取。
 
 模型面板每行五列为模型名、总 Token、缓存占比、费用/百万 Token、当日消费。表头与数据行共享列宽：沿用 `ModelUsageColumns` 布局，模型名占行宽 32%，右侧四列等宽，指标表头与数值右对齐，列间距统一 4pt；单行截断，悬停与辅助文本保留完整值。保留排序和 Top 5，消费占比移至悬停。模型分析按消费降序、Token 降序或名称稳定排序，同额按名称，未知消费排最后；免费和未知行保留。消费占比要求列表中金额已知、同币种且总额大于零，不将其宣称为未知请求范围的完整占比；混币消费排序先按币种分组，不比较不同币种原始数字。单位成本按各行可确认消费/正 Token 数计算，百万 Token 为单位。总 Token 优先服务商总数，否则按可确认输入、缓存读取/写入和输出计一次；缓存读取率按完整输入组成汇总分子/分母，未满足条件保持未知。显示用 K/M/B/T/P/E 缩写，悬停与辅助功能保留完整数值。
 
 低余额/预算通知需用户开启和系统授权；发送前重查账户启用、可见性、最新快照、阈值和本机去重状态，单账户成功不等待其他账户长退避。
 
-### 不支持日模型的供应商：累计展示（IMPLEMENTED）
+### workbuddy2api-panel 账户与用量（IMPLEMENTED）
 
-**目标与范围**：按本次用户要求，workbuddy2api 在“模型消耗分析”展示已有累计模型统计。按供应商统计能力选择口径；Pipio/DeepSeek 缺少某日明细仍提示未知，不自动替换为累计数据。复用现有面板、排序与 Top 5，不新增请求、存储版本或依赖，不修改日消费、预算、趋势和 CSV 的统计口径。其他供应商只有确认累计接口及统计范围后才能接入。
+**目标与基线**
 
-**已核实数据流**：`WorkBuddy2APIAdapter.stats` 读取 `/v1/stats`，将 `models` 保存为 `ProviderSnapshot.modelUsages`，进程起点保存在 `workBuddyStats.since`。`RelayStore.accountDetail(for:)` 按父网关 ID 读取完整详情快照，子账户也使用父网关模型。原有模型投影把 nil 转为空数组，无法区分统计不可用与确实为空；新增可选累计投影保留这一区别。适配器用 `MoneyValue(.cny)` 承载 `credit`；这是现有积分存储方式，展示不能解释为人民币。
+按 REQUIREMENT 4.2、4.4、AC-012/015/036～038，现有 `workbuddy2api` 供应商切换到新面板，保留父网关配置、子账户只读投影和积分单位。移除进程累计和差分，不采集请求日志。
 
-**修改入口与职责**：
+**接口依据（VERIFIED，仅源码）**
 
-- `AccountDetailData` / `RelayStore.accountDetail(for:)`：提供可选 `cumulativeModelUsages` 与 `modelStatsSince`，保留 nil 与空数组差别；从现有 `detailSnapshots` 按 `parentAccountID ?? accountID` 读取，避免使用只含启用账户的首页快照集合。读取失败继续保留最后完整投影和既有读取错误。
-- `AccountDetailContainerView` / `AccountDetailView`：传递累计投影；workbuddy2api 使用累计分支，Pipio/DeepSeek 继续使用 `DailyModelUsageService`。日模型服务对网关仍返回 nil，不把累计数据写入日模型记录。
-- `ModelAnalysisPanel`：使用 `ModelAnalysisScope` 明确展示口径（日消费 / 进程累计积分），集中控制标题标记、两列名称、数值格式、空状态、悬停及辅助文本；复用 `ModelAnalysisService` 的排序、占比和单位成本计算，不依据存储币种推断展示单位。
+核对 `misakano7545/workbuddy2api-panel` 提交 `da0c8b3351d91511259e7c34c4ac59660ac89c42`。路由和鉴权见 `internal/server/handler.go`、`internal/panel/panel.go`，账户见 `internal/pool/{entry,state}.go`，统计见 `internal/usage/usage.go` 的 `Add`、`SnapshotWindow`、`Rollup` 和 `usage_test.go`。实际部署版本、反代放行范围、时区和数据保留情况未实测。
 
-**页面与交互**：
+| 只读请求 | Relay 处理 |
+|---|---|
+| `GET /healthz` | 测活、保存验证时不带密钥。200 或 503 均须核实 `service=workbuddy2api`，再验证状态接口。暂不可调度、空池均可查看。拒绝错误服务及 HTML 登录页。 |
+| `GET /status` | 必需。读取 `accounts` 和顶层 `credits`。面板 `/panel/api/overview` 同样取自 `Pool.List()`，无需重复获取账号。 |
+| `GET /panel/api/usage?from=…&to=…` | 可选。显式 Unix 秒区间，每次只取一个窗口。日、月、历史均使用该接口。该版本没有注册 `/v1/stats`，移除旧请求和差分逻辑。 |
 
-- 标题仍为“模型消耗分析”，旁边显示“进程累计”；短说明为“网关全部模型累计，不随趋势日期切换”。子账户详情使用相同网关范围说明，不宣称是该子账户独立模型账单。
-- 每行仍为五列：模型名、总 Token、缓存占比、积分/百万、累计积分。复用上述五列布局与对齐方式；不增加常驻时间选择器或新卡片。
-- 积分显示十进制数，不带 ¥/$；积分/百万 = 同进程累计积分 ÷ 正总 Token × 100 万。缺值、非法值或零 Token 时单位成本显示 `--`；真实零积分保留。悬停占比标为“已获取模型累计积分占比”，沿用完整、可比较数据的计算条件，不因 Top 5 改变分母。
-- 点击近 7 日趋势只选择趋势点；累计模型列表、进程标签和单位不随日期改变。进程起点与“网关重启后重新累计”放在悬停和辅助文本中；无起点时不推算范围。
+`WorkBuddy2APIAdapter` 复用 `workbuddyOrigin`、本机网关 API Key、无缓存请求和同源保护。用户粘贴 `/panel/` 或 `/v1` 地址后只保留 origin，固定根路径。后两项使用同一 Bearer，密钥可能有管理权限，Relay 仅允许上述 GET，在 `ProviderRedirectPolicy` 为网关请求限制每跳沿用原路径与查询，不影响其他供应商。仅 loopback 允许 HTTP，不读取浏览器凭据，不访问配置、账号导出、请求归档、对话、刷新余额或强制落盘接口。只解码白名单字段，原始错误、备注、响应和密钥不进业务文件、诊断或日志。
 
-**必要状态与异常**：模型列表为 nil 时显示“暂未获取网关累计模型统计，请刷新账户。”；已知空数组显示“网关暂无累计模型记录。”。刷新整体失败保留既有完整投影并显示原有健康状态。可选 `/v1/stats` 不可用而 `/status` 成功时，以当前模型列表的 nil 提示统计不可用；现有刷新协调器可能保留旧 `workBuddyStats` 作为增量基线，但它不含模型列表，不能据此伪造可用累计明细或新的统计时间。成功读取新进程后使用新列表及新起点，不跨进程累加模型。
+#### 账户身份、余额与状态
 
-**验收与回归**（离线与编译分别验证，真实界面 `NOT_EXECUTED`）：
+- `ProviderSubAccountSnapshot` 保持父 UUID + `uid` 标识，昵称为空显示 UID，`realm` 用于区分 cn/global。昵称或排序变化不换身份。缺失账户列表、空白或重复 UID 拒绝整份状态，保留上次快照。确认的空数组保留父入口。详情按需展示域、总额度及最近到期时间与剩余积分（`credits_earliest_expiry/credits_earliest_remaining`），忽略无效时间和未知额度。
+- 子账户可用量取 `credits`，总额度取正的 `credits_total`。停用号可用为 0，`credits_raw` 仅为历史快照。暂停选号仍可有积分。父网关取 `credits.available`，与非空、完整子项核对，不加 `snapshot` 或 `quota`。上游分别读取列表与汇总，若缺项或不一致，显示有效子项并标记部分可用，站点总数留空，下一轮重取。Relay 读取时间不代表上游余额刚刚刷新。
+- `RelayStore.makeSubAccountModel` 和 `AccountHealthPresentation` 共用状态优先级。父停用或读取失败优先，随后为受限/需重新登录/已停用（`auth_state=restricted/reauth/disabled` 或 `disabled`）、暂停选号（`paused`）、达到日限额/触发保留积分（`daily_credit_capped/reserve_blocked`）、冷却、连续失败、会话异常/续期失效（`session_dead/renew_dead`）。折叠详情保留并发状态和有效到期时间。移除 `manual_disabled` 推断，不从自由文本判断停用原因。保留 `consecutive_fails` 的未知与显式恢复，未知认证枚举不报正常。网关同步成功不清除子账户告警。
+- `daily_credit_spent/limit` 仅解释网关的 UTC+8 日限额，限额 0 表示未开启。它与本机日用量分开。余额变动可能含奖励或过期，`credit_history` 有条数限制，不用余额差、`token_usage` 或签到推算消耗与收入。
 
-1. 有统计的网关打开详情即可看到进程累计模型；点选任意趋势日期后内容和累计标签保持一致，正常刷新后同步更新。
-2. 两个不同网关相互隔离；同一网关父/子账户显示相同网关累计范围并明确归属，停用账户详情仍可读取已有完整快照。
-3. nil、空数组、真实零积分、零/缺失 Token 分别按规则展示；统计接口不可用不能把旧增量基线当作新明细。
-4. 变更 `since` 后仅显示新进程统计；积分列、单位成本、悬停和辅助文本不出现人民币符号或“当日消费”。排序、Top 5、长模型名与数值居中保持既有行为。
-5. Pipio/DeepSeek 默认当天、点击日期切换及历史缺失语义保持原样。实现后运行相关详情投影/模型回归和 GUI build-only；实际行布局、趋势交互与辅助文本须在图形会话验收，编译不代替界面通过。
+#### 用量口径
 
-**文档衔接**：REQUIREMENT 4.4 / AC-015 与 AI_CONTEXT 的 UI 约定已区分日模型和网关累计口径。`AccountDetailRefreshChecks` 覆盖父/子投影、停用缓存、刷新失败、nil/空数组、进程变化和网关隔离；真实布局、趋势交互与供应商对账仍需对应环境验收。
+| 单次窗口的字段 | 归属与计算 |
+|---|---|
+| `totals` | 父网关唯一总量。请求数取 `requests`，包含重试和失败尝试，`errors` 为记录器失败数。输入、输出、总 Token 分别取 `prompt_tokens/completion_tokens/total_tokens`，不重复加缓存。统计只说明面板记录到的用量。 |
+| `by_account[].key` | 按 UID 精确关联，双方均有 realm 时须一致。未命中、重复或冲突时对应子项未知，不按昵称、位置或占比分配。已移除账号仍可能计入网关历史，不由用量行创建账号。 |
+| `by_model[].key` | 直接采用面板归并后的模型名及同一行指标。没有 UID × 模型交叉明细。`credit_by_model` 另按域与倍率分组，不与模型行拼接。各维度和 `series` 均是同一批数据的不同汇总，禁止相加。 |
+| `credits/credit_samples/credit_tokens` | 积分用 Decimal。请求存在而样本为 0 或缺失时积分未知，有样本的 0 为实测零。样本少于尝试数时仅展示“已记录”积分及样本覆盖，首页不报完整合计。积分/百万按面板公式 `credits × 1_000_000 / credit_tokens`，仅在有样本且分母为正时显示。不可用全部 Token 替代。 |
+| `cache_hit_tokens/cache_miss_tokens` | 用命中数除以两者之和，分母为零或缺项时未知。命中 0、未命中为正时为 0%。上游 `cache_hit_rate` 已是百分数且可能省略零值，Relay 格式器接收 0～1 的比例。 |
 
-### workbuddy2api 日志按日汇总（PROPOSED / NEEDS_CONFIRMATION）
+验证非负数、溢出、样本数与错误数不超过请求数。缺项保留未知。非法总量或格式错误拒绝该用量窗口，状态独立更新。区分未提供模型、已知空表与有行但缺积分。非零请求却返回空模型表、重复模型键或行合计与总数矛盾时标记明细不完整，不展示全量占比。
 
-用户说明所用原作者仓库已转私有；当前 Relay 仅有已核实的 `/status` 与可选 `/v1/stats` 读取，尚未取得该部署版本的日志接口或文件契约。公开分支不能作为私有版本的接口依据，本轮不猜测日志 URL、不读取容器终端日志，也不改变现有累计展示。
+#### 时间窗口、刷新和写入
 
-后续可在实际版本提供可访问的结构化请求日志时，按请求时间和模型归集为 `DailyUsageRecord.modelUsages`。接入前确认：日志来源与只读认证、时间戳和时区、请求唯一 ID/稳定游标、分页、保留范围及重启后的持久性；Token、缓存 Token、积分、最终状态和子账户归属各自缺失时保持未知。日志只有模型/时间时只能统计请求量，不能补造 Token 或积分。普通运行日志包含重试、流式片段时不能直接当作完整请求消费。
+1. 按 REQUIREMENT 第 5 节冻结本次本机日历和采集时刻。今天和本月分别从当日、当月起点到采集时刻，起点相同只查一次。历史日取当天起点到下一自然日起点减 1 秒，按日历推进，覆盖夏令时。校验 `window_from/window_to` 的 RFC3339 绝对时刻与请求一致，上游忽略非法参数时不能误收默认 72 小时。跨午夜返回的快照按原窗口归档，失效的今日/月值不沿用。
+2. 上游按服务器本地小时或日桶的**起点**做闭区间筛选，显式窗口内各维度均已聚合。近 90 天通常为小时桶，桶数压力可提前折日。用回显偏移及 `series.scope/t` 检查边界，跨界粗桶、非整点错位或时区无法判定时按部分覆盖处理，不拆桶。无时区的 `since` 仅为全库最早桶，不能证明连续覆盖。空窗口可显示“无记录”，无覆盖证据的空日、`since` 之前的日期不补零。面板后台定期写 `usage.json`，重启可能丢失未落盘记录。`failed_flushes/last_error` 仅投影保存异常，禁止显示原文或把空库当作历史归零。
+3. `AccountService` 测活不写入。新增时复用今日快照，预取前 6 个已结束日期，与首快照、今日及账户一起 `commitNewAccount`。统计不可用则跳过相应查询，历史批次失败整批放弃，仍可保存已验证账户。取消与凭据补偿沿用第 3 节。
+4. `RefreshCoordinator.performRefresh` 依次读状态、今日、本月。今日为截至采集时刻的绝对值，重复刷新按父 UUID + 日起点替换，月窗口仅更新快照。沿用提交前账户与订阅复核、`commitRefresh` 同次提交。跨天前最后一次刷新可能遗漏尾段，未复核的昨日只算截至当时的记录，首次跨日刷新成功后复用单日历史查询补查昨日，不在每次刷新重扫整月各日。
+5. 在编辑页开放 `historyBackfillControls`，与预算输入分离。未保存的地址或密钥变更、停用和回填期间禁止发起。调整 `startHistoryBackfill` 供应商限制，沿用 `fetchHistoryDay`、`fetchDailyUsage` 和现有请求许可。近 7/30 日包含今天，只查前 6/29 天。每个已结束日期一次请求，一次取得网关、各 UID 和模型，跨日总表无法还原每天的各维度。逐日串行、显示进度、可取消。去掉网关路径的非空 `spend` 门槛，按实际取得的用量和可用积分天数分别说明覆盖。整批复核来源、日期和账户版本后一次 `commitDailyUsage`。补昨日与手动回填重叠时合并或排队，旧结果不得覆盖新记录。
+6. 状态请求失败按原健康流程保留上次完整快照。统计接口单独出现 401/403、404/501、超时、5xx、非 JSON 或窗口错误时保留新状态和可用积分，标明对应统计不可用。今日成功、月失败仍写今日。已取得的同月用量保留原时间并标为缓存，跨月不复用。今日失败不覆盖日记录，旧值带原时间标记为缓存。在适配器与协调器间传递可选请求的脱敏错误类别，遇 429 同步登记调度器和历史请求的同源冷却，停止后续请求并遵守 `Retry-After`。取消始终向上传递。显式回填任一请求失败或取消均不落半批。已存非空窗口遇到异常回退或空库时保留原记录并提示核对，不将新旧数相加。
 
-拟数据流为“可选日志读取 → 有界分页完整性与去重复核 → 供应商日历/模型聚合 → 原子提交日记录 → 按能力选择日模型展示”。不得存储提示词、响应正文、认证信息或原始日志；模型聚合复用现有本地、备份和同步结构。网关日志和子账户日志按实际范围标记；缺少归属不分摊子账户。需选定日志日历、与现有观测增量的来源优先级及迁移规则，避免同一请求双计。日志范围完整才写已知空日；分页缺口/过期/请求失败保留未知或最后完整数据，取消不提交半批。先验收跨午夜、重复/乱序、分页失败、重启、缺字段及日志过期，再开放回填；不能通过累计快照还原离线日模型。
+#### 存储与展示入口
+
+- `WorkBuddyUsage.swift` 用同一种积分用量结构表达窗口总计、按 UID 合计、按模型合计，保留请求/失败、Token、缓存计数、积分、样本数、样本 Token、覆盖和窗口时间。用量快照保存今日和当月，月窗口仅保留网关与 UID 合计。`CreditMetrics.available/consumedToday` 从已核实值投影，`earnedToday` 无来源时为空。能力按实际成功维度声明，货币 `balance/todaySpend/monthSpend` 均为空。
+- `DailyUsageRecord` 增加网关日用量字段，每父账户每天一条，嵌入该日各 UID 和网关模型聚合。货币 `spend` 留空，积分不包装成 `MoneyValue`。只保留必要聚合，不在历史复制昵称、原始状态或请求。同步合并、备份校验和恢复按整个日记录处理，校验供应商、父 ID、窗口及键唯一性。换址、删除与保留期裁剪随父账户生效。货币汇总、菜单栏、预算和通知排除积分。`DataTransferService` 按供应商过滤货币 CSV，避免把网关记录导成未知货币消费。保留 Pipio/DeepSeek 规则。
+- 本地 schema 2 → 3，`RelaySyncData`（同步及备份）1 → 2，配置与凭据格式不变。原因是旧日记录以 CNY 承载积分，无法安全辨别完整日用量。此选择会使整库及旧同步/备份不可直接载入，包括其他供应商的旧记录。按开发期规则用隔离新数据验证，沿用版本拒绝和原件保护，不自动清库、不加旧协议或历史转换分支。
+- `ProviderKind.displayName` 由 `WordBuddy2Api` 改为 `WorkBuddy2API Panel`，保留枚举原值。添加/编辑沿用地址和密钥。测活分别反馈账户可读与用量能力。`RelayStore.makeAccountModel/makeSubAccountModel` 补齐父子积分投影。`MainPopoverView` 右侧保留可用积分，左侧第二行将“消耗未提供”换成今日积分或未知。站点按网关总量展示，`creditTotal` 不再累加子行。同一 origin 配置多次时，按站点取最近一次有效的网关总量一次，冲突或过期则提示未知。搜索、隐藏金额、辅助文本与空池入口沿用原规则。
+- `RelayStore.accountDetail`、`DailyModelUsageService`、`HistoryCoverage` 和 `AccountDetailView` 按父 ID 取日记录，子账户再按 UID 取数。仪表显示可用、今日与本月已记录积分。近 7 日积分趋势缺日断开，部分样本注明覆盖。点选后请求与 Token 跟随该日和当前账户，顶部今日/月度不变。悬停查看失败、输入输出及缓存计数。子账户右键菜单可打开所属网关详情。没有子项时不借父合计。跨日或所选日期移出窗口后回到今天。
+- `ModelAnalysisPanel` 使用日积分范围。父、子详情均标“网关全部账户 · 日期”，从父日记录取模型。沿用五列、排序、Top 5、悬停与辅助操作，末两列为积分/百万、当日积分。`ModelAnalysisService` 按积分样本分母计算，缺少可比完整积分时不显示占比。保留现有窗口尺寸、材质、状态折叠区与导航，不加常驻筛选器。
+
+#### 验收范围（真实环境 NOT_EXECUTED）
+
+| 检查入口 | 新面板预期 |
+|---|---|
+| `WorkBuddy2APIContractChecks`、重定向专项 | 只发白名单 GET，校验 Bearer 范围、空池 503、UID 重复、停用后 raw 仍有值、暂停号有余额、认证异常和恢复。状态成功但用量 403/404/429 时区分原因，不丢余额或泄漏原始响应。 |
+| `RefreshSchedulingChecks`、`HistoryBackfillChecks` | 昨日结束秒和今日零点各计一次，覆盖跨月、夏令时、服务器错位、折日、回显缺失、重启和离线补查。同日 2 → 5 → 5 最终为 5。断网、取消、换址或提交失败无半批。 |
+| `AccountDetailRefreshChecks`、`SiteAccountGroupChecks`、模型回归 | 双网关同 UID、同名不同 UID、已移除 UID 和父子切换互不串数。3 次尝试、2 个积分样本、总 Token 2000、样本 Token 1000、积分 0.5 时显示部分覆盖，单价 500 积分/百万。缓存命中 1、未命中 3 显示 25%。另测无样本、实测零、空表与未知。 |
+| 存储、同步和导出回归 | 新格式原子写入及重开、恢复、同日替换与换址清理。旧版本拒绝且原件未改，积分不进入金额汇总或 CSV 金额列。 |
+| 真实环境 | 在同一反代、时区和相同查询区间对比面板用量页的网关、两名子账户与模型行，核对空日和已结束历史日。实际菜单栏验证日期联动、范围标签和脱敏。无需触发模型调用或远端管理操作。 |
+
+按第 11 节运行离线回归（含 wb2api 契约）、契约脚本、重定向专项及 GUI 编译。真实对账前核对目标部署的接口可达性，若面板仅在子路径开放或需额外认证，标记 `NEEDS_CONFIRMATION`，不扩大凭据发送范围。
+
+建议同步更新 AI_CONTEXT 的长期事实，包括本地库 schema 3、同步与备份 schema 2、面板只读接口、UID 合计及随趋势日期切换的网关模型。
 
 ## 7. 同步、导入导出与备份
 
@@ -262,13 +290,13 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 首页每次渲染复用一份站点筛选结果。工具行计数反映匹配行，站点行显示完整成员数和汇总；同一供应商有多个站点时优先展示去除路径、查询与用户信息的地址，单个网关沿用网关名称。空库只保留底部一个添加主操作，全部隐藏时提供管理入口；刷新时底部进度与取消操作同时可见。
 
-详情为 350×500，采用已确认的账户驾驶舱布局：14pt 水平边距、15pt 账户名与紧凑健康标签；一个淡强调色仪表区展示左侧 32pt 今日消费及有效的较昨日比较，右侧 54pt 月预算环，下排 15pt 余额/月消费分别居中。预算环复用 `BudgetService.progress`，传入展示时间和供应商日历，未设/未知/跨月/混币种保留明确状态；超预算环形弧线封顶但文字显示实际比例并变为橙色，完整预算、剩余/超出和缓存状态在悬停与辅助文本中提供。移除详情顶部重复的迷你趋势，仅保留近 7 日主图；其后请求与 Token 同行，模型五列紧凑排列、数字右对齐，排序与 Top 5 放入同一轻量菜单。预算说明仍在模型后折叠，长列表、异常和展开内容可滚动。workbuddy2api 仪表使用独立积分，不渲染货币或预算环，进程累计范围说明保留，子账户只读状态放入模型后折叠区。详情不设置独立底栏，页头保留返回与官网入口，身份行第一行显示账户名称、第二行显示供应商与站点，并显示刷新和异常状态；子账户详情只读显示网关提供的状态。
+详情为 350×500，采用已确认的账户驾驶舱布局：14pt 水平边距、15pt 账户名与紧凑健康标签；一个淡强调色仪表区展示左侧 32pt 今日消费及有效的较昨日比较，右侧 54pt 月预算环，下排 15pt 余额/月消费分别居中。预算环复用 `BudgetService.progress`，传入展示时间和供应商日历，未设/未知/跨月/混币种保留明确状态；超预算环形弧线封顶但文字显示实际比例并变为橙色，完整预算、剩余/超出和缓存状态在悬停与辅助文本中提供。移除详情顶部重复的迷你趋势，仅保留近 7 日主图；其后请求与 Token 同行，模型五列紧凑排列、数字右对齐，排序与 Top 5 放入同一轻量菜单。预算说明仍在模型后折叠，长列表、异常和展开内容可滚动。workbuddy2api 仪表使用独立积分，不渲染货币或预算环，模型标明所选日与网关范围，子账户只读状态放入模型后折叠区。详情不设置独立底栏，页头保留返回与官网入口，身份行第一行显示账户名称、第二行显示供应商与站点，并显示刷新和异常状态；子账户详情只读显示网关提供的状态。
 
-消费总览从共享缓存读取全部已保留历史，再按各供应商日历筛选本月/上月及同期，不以最近 30 条截断月份。详情请求指标标明 Pipio 账户累计、DeepSeek 当月或网关进程累计；日 Token 为所选日期已获取模型的合计，任一模型缺数、非法或溢出时保持未知，网关使用当前进程总数并注明全部账号范围。
+消费总览从共享缓存读取全部已保留历史，再按各供应商日历筛选本月/上月及同期，不以最近 30 条截断月份。详情请求指标标明 Pipio 账户累计、DeepSeek 当月或网关所选日尝试数；日 Token 为所选日期已获取模型的合计，任一模型缺数、非法或溢出时保持未知，网关及子账户直接使用所选日对应的总 Token。
 
 点击首页“今日消费”打开 320×480 的 `ConsumptionOverviewView`，通过页头返回首页。顶部用分段控件切换当日（默认）和月度；分组与账户行按需加载，长名称与多币种金额横向放不下时改为上下排列。原币、覆盖与环比规则不变。
 
-`AccountDetailView` 将同一批日记录、展示日期和供应商日历交给 `AdaptiveLineChart`。`AdaptiveChartTimeline` 以展示日为第 7 格，按自然日计算位置，不按固定 24 小时或显示字符串推算。缺日留空且折线和填充都断开；孤立的已知点（含零）仍显示。点击、连续拖动与反向拖动只选择最近的已知点，同一记录不重复回调。键盘与辅助调整按已知记录前后移动；选中记录移出窗口后清空选择，日模型回到当天，网关进程累计不受影响。
+`AccountDetailView` 将同一批日记录、展示日期和供应商日历交给 `AdaptiveLineChart`。`AdaptiveChartTimeline` 以展示日为第 7 格，按自然日计算位置，不按固定 24 小时或显示字符串推算。缺日留空且折线和填充都断开；孤立的已知点（含零）仍显示。点击、连续拖动与反向拖动只选择最近的已知点，同一记录不重复回调。键盘与辅助调整按已知记录前后移动；选中记录移出窗口后清空选择，日模型回到当天。
 
 ### 8.3 表单、设置与窗口状态
 
@@ -332,6 +360,7 @@ GitHub REST API 明确返回 403 限流或 429 时，记录 `Retry-After`（秒�
 | 账户与表单（AC-001/002/005/008/014） | `AccountFeedbackChecks`、`AccountFormPreferencesChecks`、`UnfinishedFeatureChecks`、`RegressionChecks` | 覆盖验证中删除、写入中停用、换址、重启重试、阈值与设置并发；不代替真实表单操作 |
 | 刷新与故障（AC-003/009/010/011） | `RefreshSchedulingChecks`、`StorageRecoveryChecks`、`RegressionChecks` | 不代替真实睡眠唤醒、网络及供应商对账 |
 | 历史/预算/模型（AC-004/006/012/013/015） | `HistoryBackfillChecks`、`ProductFeatureChecks`、`PipioDashboardContractChecks` | fixture 统计不等于官网真实账单对账或系统通知体验 |
+| WorkBuddy2API Panel（AC-012/015/036～038） | `WorkBuddy2APIContractChecks`、`SiteAccountGroupChecks`、`AccountDetailRefreshChecks`、`scripts/test-provider-redirects.sh` | 用合成响应验证身份、状态、时间窗口、回填、积分与模型归属。真实部署对账另行验收。 |
 | 迁移/备份（AC-016/017/018） | `DataTransferChecks`、`TransferIntegrationChecks`、`BackupMigrationChecks` | 此三组检查不含真实目录选择器及断电；子进程中断由 StrengtheningChecks 单列验证 |
 | 备份日期/导航（AC-019/020） | GUI build-only，`WindowNavigationContractChecks` 的实际运行需图形会话 | 日期专门行为检查和真实界面验收尚未执行 |
 | 同步（AC-007/021） | `SyncSafetyChecks`、`SyncConflictContractTests`、双机 fixture 脚本 | 对照三种决策、过期报告、部分写入和文件回读；不证明真实 iCloud 下载、冲突或第二台 Mac |
@@ -340,7 +369,7 @@ GitHub REST API 明确返回 403 限流或 429 时，记录 `Retry-After`（秒�
 本轮新增 `AdaptiveLineChartChecks` 的缺日、孤立零值、首尾空位和夏令时用例；`WindowNavigationContractChecks` 增加首页和五条辅助路由的尺寸断言。`bash scripts/preview-ui.sh --run` 仅用于有图形会话的 Mac，可在原尺寸预览切换外观、消费总览和含未知消费的示例账户。手工验收重点（NOT_EXECUTED）：
 
 - AC-006/036：首页搜索、分组切换和快速展开/收起时核对匹配数与完整站点总计；隐藏金额后检查趋势、悬停和辅助读数，缺数与真实零分开验证。
-- AC-012/015/020：在“实验账户”跨缺日快速往返拖动、重复选择、Tab 后用方向键与 VoiceOver 调整。核对图高不变、日模型联动、网关累计不变；检查长名称、大金额与五列表头对齐。
+- AC-012/015/020：在“实验账户”跨缺日快速往返拖动、重复选择、Tab 后用方向键与 VoiceOver 调整。核对图高不变、日模型联动、子账户合计和网关模型范围；检查长名称、大金额与五列表头对齐。
 - AC-020/033：逐页检查初始焦点与主动聚焦、六页快速切换、长表单失败提示、保存失败重试和未保存关闭保护。浅/深外观下分别开启减少动态效果、减少透明度、增强对比度，检查按钮反馈、焦点与边框。
 
 以下既有执行记录属于 UI 重构前的历史基线，不作为本次 Apple Design 界面的验收证据。
@@ -382,7 +411,7 @@ GitHub REST API 明确返回 403 限流或 429 时，记录 `Retry-After`（秒�
 | 修改入口 | 目标 |
 |---|---|
 | `ProviderAdapter` | 已删除 `performSubAccountAction` 协议和默认实现，供应商适配器不再暴露管理写能力。 |
-| `WorkBuddy2APIAdapter` | 验证时读取 `/healthz` 和 `/status`，刷新时读取 `/status` 和可选的 `/v1/stats`。 |
+| `WorkBuddy2APIAdapter` | 验证时读取 `/healthz` 和 `/status`，刷新时读取 `/status` 和可选的 `/panel/api/usage`。 |
 | `AccountService` / `RelayStore` | 已删除子账户远端启停转发入口，保留本机父账户启用/停用。 |
 | `AccountDetailView` / `RelayMenuBarController` | 已移除确认弹窗、管理按钮和关联回调，保留 UID、停用、冷却、连续失败等只读状态。 |
 | `AccountAddModalView` | 已删除 `admin.enabled` 管理提示，改为说明网关状态和积分为只读采集。 |

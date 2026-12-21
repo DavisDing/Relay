@@ -16,6 +16,12 @@ enum ProviderRedirectPolicy {
               (a.port ?? (a.scheme?.lowercased() == "https" ? 443 : 80)) == (b.port ?? (b.scheme?.lowercased() == "https" ? 443 : 80)),
               b.scheme?.lowercased() == "https" || (b.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(b.host?.lowercased() ?? ""))
         else { return nil }
+        // The panel key also authorizes management endpoints. A same-origin
+        // redirect must not expand this read-only request's scope.
+        if ["/healthz", "/status", "/panel/api/usage"].contains(a.path) {
+            guard a.percentEncodedPath == b.percentEncodedPath,
+                  a.percentEncodedQuery == b.percentEncodedQuery else { return nil }
+        }
         var safe = proposed
         for header in ["Authorization", "Pipio-User", "Cookie", "X-API-Key"] {
             safe.setValue(original.value(forHTTPHeaderField: header), forHTTPHeaderField: header)

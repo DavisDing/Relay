@@ -145,7 +145,7 @@ enum AuditRegressionChecks {
             _ = try SyncMerge.merge(validArchive, invalid)
             throw NSError(domain: "AuditRegressionChecks", code: 3)
         } catch LocalRepositoryError.corruptData { }
-        for version in [0, 2] {
+        for version in [0, 3] {
             let unsupportedArchives = [
                 RelaySyncData(schemaVersion: version, accounts: [], snapshots: [], dailyUsage: [], settings: RelaySettings()),
                 RelaySyncData(accounts: [], snapshots: [], dailyUsage: [], settings: RelaySettings(schemaVersion: version))

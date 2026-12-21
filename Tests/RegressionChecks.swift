@@ -81,25 +81,16 @@ private final class SequenceWorkBuddyAdapter: ProviderAdapter {
             modelUsages: snapshot.modelUsages, capabilities: snapshot.capabilities,
             freshness: snapshot.freshness, fetchedAt: now, rate: rate,
             creditMetrics: snapshot.creditMetrics, subAccounts: snapshot.subAccounts,
-            workBuddyStats: snapshot.workBuddyStats
+            workBuddy: snapshot.workBuddy
         )
     }
 }
 
-private func workBuddySnapshot(_ accountID: UUID, since: Date, credit: Decimal) -> ProviderSnapshot {
-    ProviderSnapshot(
-        accountID: accountID, balance: nil, todaySpend: nil, monthSpend: nil,
-        requestCount: 10, modelUsages: [ModelUsageSummary(
-            modelName: "model-a", tokenCount: 100, requestCount: 10,
-            cacheHitRate: Decimal(string: "0.5"),
-            spend: MoneyValue(amount: credit, currency: .cny)
-        )], capabilities: [.creditBalance, .requestCount, .modelUsage], freshness: .fresh,
-        rate: AccountRate(accountID: accountID, source: .providerNativeCurrency, nativeCurrency: .cny),
-        creditMetrics: CreditMetrics(available: 100),
-        workBuddyStats: WorkBuddyStatsSnapshot(
-            since: since, total: WorkBuddyStatsCounter(requests: 10, totalTokens: 100, credit: credit)
-        )
-    )
+private func workBuddySnapshot(_ accountID: UUID, at now: Date, credit: Decimal) -> ProviderSnapshot {
+    ProviderSnapshot(accountID: accountID, balance: nil, todaySpend: nil, monthSpend: nil,
+        requestCount: 10, capabilities: [.creditBalance, .requestCount, .modelUsage], freshness: .fresh,
+        fetchedAt: now, rate: AccountRate(accountID: accountID, source: .providerNativeCurrency, nativeCurrency: .cny),
+        creditMetrics: CreditMetrics(available: 100), workBuddy: panelFixture(at: now, credit: credit))
 }
 
 private struct RepeatedRefreshAdapter: ProviderAdapter {
@@ -215,7 +206,7 @@ struct RegressionChecks {
         try await AccountDetailRefreshChecks.run()
         try repositoryTransactions(root)
         try await atomicRefreshTransactions(root)
-        print("PASSED: atomic refresh failure/recovery, persisted baseline, no lost/duplicate delta and unchanged JSON schema")
+        print("PASSED: atomic refresh failure/recovery, daily replacement and current JSON schema")
         print("PASSED: all repository writes preserve state on failure")
         try await accountEditing()
         print("PASSED: imported credential entry, replacement and rollback errors")
@@ -229,8 +220,8 @@ struct RegressionChecks {
         print("PASSED: enabled-account coverage, midnight/timezone invalidation and settings failure")
         try dailyUsageLimits()
         print("PASSED: store daily history default, explicit and unlimited limits")
-        try await workBuddyStatsAndHistory()
-        print("PASSED: workbuddy2api stats decoding, de-duplicated epochs and retention policies")
+        try await panelUsageAndHistory()
+        print("PASSED: panel daily replacement, reset protection and retention policies")
         print("PASSED: all regression groups (temporary fixtures, no provider requests)")
     }
 
@@ -384,14 +375,15 @@ struct RegressionChecks {
                     accountID: a.id, balance: kind == .workbuddy2api ? nil : MoneyValue(amount: 100 - credit, currency: .cny),
                     todaySpend: kind == .workbuddy2api ? nil : MoneyValue(amount: credit, currency: .cny),
                     monthSpend: nil, requestCount: nil, capabilities: [.balance], freshness: .fresh, fetchedAt: date, rate: rate,
-                    workBuddyStats: kind == .workbuddy2api
-                        ? WorkBuddyStatsSnapshot(since: now.addingTimeInterval(-3600), total: WorkBuddyStatsCounter(credit: credit)) : nil
+                    workBuddy: kind == .workbuddy2api
+                        ? panelFixture(at: date, credit: credit) : nil
                 )
             }
             let old = value(1, at: now.addingTimeInterval(-60))
             let fresh = value(3, at: now)
             let historyDay = kind == .deepseek ? DeepSeekUsageService.historyCalendar.startOfDay(for: now) : day
-            let usage = DailyUsageRecord(accountID: a.id, day: historyDay, spend: MoneyValue(amount: 1, currency: .cny), updatedAt: old.fetchedAt)
+            let usage = kind == .workbuddy2api ? old.todayRecord(for: kind, calendar: .current)!
+                : DailyUsageRecord(accountID: a.id, day: historyDay, spend: MoneyValue(amount: 1, currency: .cny), updatedAt: old.fetchedAt)
             try repo.upsertAccount(a)
             try repo.commitRefresh(old, dailyUsage: usage)
             let coordinator = RefreshCoordinator(repository: repo, credentialStore: credentials,
@@ -402,42 +394,44 @@ struct RegressionChecks {
             try manager.createDirectory(at: url, withIntermediateDirectories: false)
             let failed = await coordinator.refresh(accountID: a.id)
             try check(!failed.isSuccess, "unwritable refresh reports failure")
-            try check(try repo.snapshot(accountID: a.id) == old, "failed refresh does not advance snapshot or counter baseline")
+            try check(try repo.snapshot(accountID: a.id) == old, "failed refresh does not advance snapshot or usage")
             try check(try repo.dailyUsage(accountID: a.id, limit: nil) == [usage], "failed refresh preserves history")
             try check(try Data(contentsOf: backup) == before, "failed refresh preserves disk data")
             try manager.removeItem(at: url)
             try manager.moveItem(at: backup, to: url)
             let persistedBefore = try FileLocalRepository(fileURL: url)
-            try check(try persistedBefore.snapshot(accountID: a.id) == old, "failure survives process restart without advancing baseline")
+            try check(try persistedBefore.snapshot(accountID: a.id) == old, "failure survives process restart without advancing the snapshot")
             let recovered = await coordinator.refresh(accountID: a.id)
             try check(recovered.isSuccess, "next refresh succeeds after storage recovery")
             let persisted = try FileLocalRepository(fileURL: url)
             try check(try persisted.snapshot(accountID: a.id) == fresh, "successful transaction persists snapshot")
-            try check(try persisted.dailyUsage(accountID: a.id, limit: nil).first?.spend?.amount == 3,
-                      "recovery records full delta rather than losing consumption")
+            let persistedRecord = try persisted.dailyUsage(accountID: a.id, limit: nil).last
+            try check((persistedRecord?.workBuddy?.totals.points ?? persistedRecord?.spend?.amount) == 3,
+                      "recovery records the new daily absolute amount")
             let repeated = await coordinator.refresh(accountID: a.id)
             try check(repeated.isSuccess, "repeated refresh succeeds")
-            try check(try repo.dailyUsage(accountID: a.id, limit: nil).first?.spend?.amount == 3,
+            let repeatedRecord = try repo.dailyUsage(accountID: a.id, limit: nil).last
+            try check((repeatedRecord?.workBuddy?.totals.points ?? repeatedRecord?.spend?.amount) == 3,
                       "repeat does not duplicate consumption")
             let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-            try check(json["schemaVersion"] as? Int == 2, "atomic refresh requires no schema migration")
+            try check(json["schemaVersion"] as? Int == 3, "atomic refresh uses the current schema")
         }
         // Failure before the commit (reading today's aggregate) must be equally safe.
         let repository = DetailFailureRepository()
         let gateway = AccountConfiguration(displayName: "History read fixture", providerKind: .workbuddy2api,
                                            siteOrigin: URL(string: "https://fixture.invalid")!)
         try repository.upsertAccount(gateway)
-        let old = workBuddySnapshot(gateway.id, since: now.addingTimeInterval(-3600), credit: 1)
+        let old = workBuddySnapshot(gateway.id, at: now, credit: 1)
         try repository.upsertSnapshot(old)
         let credentials = InMemoryCredentialStore()
         try await credentials.save(placeholder, reference: gateway.credentialReference)
         let coordinator = RefreshCoordinator(repository: repository, credentialStore: credentials,
             adapters: ProviderAdapterRegistry(adapters: [RepeatedRefreshAdapter(kind: .workbuddy2api,
-                value: workBuddySnapshot(gateway.id, since: now.addingTimeInterval(-3600), credit: 3))]), maxRetryCount: 0)
+                value: workBuddySnapshot(gateway.id, at: now, credit: 3))]), maxRetryCount: 0)
         repository.failHistoryID = gateway.id
         let failed = await coordinator.refresh(accountID: gateway.id)
         try check(!failed.isSuccess, "history read failure reports failure")
-        try check(try repository.snapshot(accountID: gateway.id) == old, "history read failure never advances baseline")
+        try check(try repository.snapshot(accountID: gateway.id) == old, "history read failure never advances the snapshot")
     }
 
     @MainActor static func manualExchangeRates(_ root: URL) async throws {
@@ -685,7 +679,7 @@ struct RegressionChecks {
         try check(try a.fetchAccounts().count == 2, "sync failures must leave local repository usable")
     }
 
-    @MainActor static func workBuddyStatsAndHistory() async throws {
+    @MainActor static func panelUsageAndHistory() async throws {
         let repo = InMemoryLocalRepository()
         let credentials = InMemoryCredentialStore()
         let account = AccountConfiguration(
@@ -694,12 +688,12 @@ struct RegressionChecks {
         )
         try repo.upsertAccount(account)
         try await credentials.save(ProviderCredential(secret: "test-key"), reference: account.credentialReference)
-        let epoch = Date(timeIntervalSince1970: 1_800_000_000)
+        let sampleTime = Date()
         let adapter = SequenceWorkBuddyAdapter(snapshots: [
-            workBuddySnapshot(account.id, since: epoch, credit: 10),
-            workBuddySnapshot(account.id, since: epoch, credit: 10),
-            workBuddySnapshot(account.id, since: epoch, credit: 15),
-            workBuddySnapshot(account.id, since: epoch.addingTimeInterval(1), credit: 3)
+            workBuddySnapshot(account.id, at: sampleTime, credit: 10),
+            workBuddySnapshot(account.id, at: sampleTime, credit: 10),
+            workBuddySnapshot(account.id, at: sampleTime, credit: 15),
+            workBuddySnapshot(account.id, at: sampleTime, credit: 3)
         ])
         let coordinator = RefreshCoordinator(
             repository: repo, credentialStore: credentials,
@@ -711,8 +705,8 @@ struct RegressionChecks {
         }
         let usage = try repo.dailyUsage(accountID: account.id, limit: nil)
         try check(usage.count == 1, "same-day workbuddy refreshes should merge into one record")
-        try check(usage[0].spend?.amount == 18, "workbuddy stats should add only monotonic deltas and new epochs")
-        try check(try repo.snapshot(accountID: account.id)?.workBuddyStats?.total.credit == 3, "latest workbuddy stats baseline must persist")
+        try check(usage[0].spend == nil && usage[0].workBuddy?.totals.points == 15, "Repeated snapshots replace the day and recorder resets preserve measured points")
+        try check(try repo.snapshot(accountID: account.id)?.workBuddy?.issue == .reset, "recorder reset is visible without double counting")
 
         let retentionCases: [(HistoryRetention, Int, Bool)] = [
             (.oneMonth, -60, false), (.halfYear, -240, false),

@@ -3,7 +3,8 @@ import Foundation
 /// Select by real provider date, never by the chart's abbreviated display label.
 public enum DailyModelUsageService {
     public static func trendPoints(accountID: UUID, provider: ProviderKind, records: [DailyUsageRecord],
-                                   currency: Currency, now: Date = Date(), calendar: Calendar = .current) -> [DailySpendPoint] {
+                                   currency: Currency, now: Date = Date(), calendar: Calendar = .current,
+                                   uid: String? = nil, realm: String? = nil) -> [DailySpendPoint] {
         let calendar = BudgetService.calendar(for: provider, fallback: calendar)
         let today = calendar.startOfDay(for: now)
         guard let start = calendar.date(byAdding: .day, value: -6, to: today),
@@ -13,6 +14,11 @@ public enum DailyModelUsageService {
         let days = Dictionary(records.filter { $0.accountID == accountID && $0.day >= start && $0.day < end }
             .map { (calendar.startOfDay(for: $0.day), $0) }, uniquingKeysWith: { $0.updatedAt > $1.updatedAt ? $0 : $1 })
         return days.values.sorted { $0.day < $1.day }.compactMap { record in
+            if provider == .workbuddy2api {
+                guard record.day == calendar.startOfDay(for: record.day),
+                      let amount = record.workBuddy?.metrics(uid: uid, realm: realm)?.points else { return nil }
+                return DailySpendPoint(id: record.id, dateString: formatter.string(from: record.day), amount: amount, day: record.day)
+            }
             guard let spend = record.spend, spend.currency == currency, !spend.amount.isNaN, spend.amount >= 0 else { return nil }
             return DailySpendPoint(id: record.id, dateString: formatter.string(from: record.day), amount: spend.amount, day: record.day)
         }
@@ -29,6 +35,25 @@ public enum DailyModelUsageService {
             total = sum.partialValue
         }
         return total
+    }
+
+    static func panelWindow(accountID: UUID, day: Date, records: [DailyUsageRecord],
+                            calendar: Calendar = .current) -> WorkBuddyWindow? {
+        let start = calendar.startOfDay(for: day)
+        return records.lazy.filter { $0.accountID == accountID && $0.day == start }
+            .max(by: { $0.updatedAt < $1.updatedAt })?.workBuddy
+    }
+
+    static func panelModels(_ window: WorkBuddyWindow?) -> [ModelUsageItem]? {
+        guard let window else { return nil }
+        return window.models?.map { row in
+            let metrics = row.metrics
+            return ModelUsageItem(id: row.key, modelName: row.key,
+                tokens: metrics.totalTokens.map { $0.formatted() } ?? "--", cost: metrics.points,
+                currency: nil, percentage: nil, cacheHitRate: metrics.cacheRate,
+                tokenCount: metrics.totalTokens, creditMetrics: metrics,
+                partial: window.partial || !window.totals.complete || !metrics.complete)
+        }
     }
 
     public static func models(accountID: UUID, provider: ProviderKind, day: Date,

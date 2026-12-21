@@ -101,8 +101,8 @@ def require_file(path, label):
 def validate_payload(payload, label):
     if not isinstance(payload, dict):
         raise AssertionError(f"{label} must be a JSON object")
-    if payload.get("schemaVersion") != 1:
-        raise AssertionError(f"{label}.schemaVersion must be 1")
+    if payload.get("schemaVersion") != 2:
+        raise AssertionError(f"{label}.schemaVersion must be 2")
     if not isinstance(payload.get("exportedAt"), str):
         raise AssertionError(f"{label}.exportedAt must be ISO-8601")
     parse_date(payload["exportedAt"])
@@ -213,7 +213,7 @@ try:
             raise AssertionError(f"no earlier account record for tombstone {account_id}")
     if not all_tombstones:
         raise AssertionError("fixtures do not contain a tombstone")
-    add_case("SYNC-002", "tombstone-and-schema", "passed", "schemaVersion=1 is valid and deletion tombstones suppress older account records")
+    add_case("SYNC-002", "tombstone-and-schema", "passed", "schemaVersion=2 is valid and deletion tombstones suppress older account records")
 
     # 3. Conflict copies must be readable and remain side-by-side.
     conflicts_dir = fixture_dir / "conflicts"

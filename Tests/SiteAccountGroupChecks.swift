@@ -140,7 +140,8 @@ enum SiteAccountGroupChecks {
                 displayName: "Gateway child", availablePoints: index == 0 ? 12 : nil)
             try repo.upsertSnapshot(ProviderSnapshot(accountID: config.id, balance: nil, todaySpend: nil,
                 monthSpend: nil, requestCount: nil, capabilities: [.creditBalance], freshness: .fresh,
-                rate: AccountRate(accountID: config.id, source: .providerNativeCurrency, nativeCurrency: .cny), subAccounts: [child]))
+                rate: AccountRate(accountID: config.id, source: .providerNativeCurrency, nativeCurrency: .cny),
+                creditMetrics: CreditMetrics(available: child.availablePoints), subAccounts: [child]))
             if index == 0 {
                 store.updateTemporalPresentation(at: Date())
                 try check(store.creditTotal(accountIDs: [config.id]).value == 12,
@@ -151,6 +152,26 @@ enum SiteAccountGroupChecks {
                           "An unavailable gateway prevents a complete credit total")
             }
         }
+        var duplicateIDs = Set<UUID>()
+        for index in 0..<2 {
+            let config = AccountConfiguration(displayName: "Duplicate \(index)", providerKind: .workbuddy2api,
+                siteOrigin: URL(string: "https://same-gateway.invalid")!)
+            duplicateIDs.insert(config.id)
+            try repo.upsertAccount(config)
+            let child = ProviderSubAccountSnapshot(parentAccountID: config.id, externalID: "uid-1",
+                displayName: "Child", availablePoints: 100)
+            try repo.upsertSnapshot(ProviderSnapshot(accountID: config.id, balance: nil, todaySpend: nil,
+                monthSpend: nil, requestCount: 10, capabilities: [.creditBalance, .todayUsage], freshness: .fresh,
+                fetchedAt: now, rate: AccountRate(accountID: config.id, source: .providerNativeCurrency, nativeCurrency: .cny),
+                creditMetrics: CreditMetrics(available: 100), subAccounts: [child], workBuddy: panelFixture(at: now, credit: 6)))
+        }
+        store.updateTemporalPresentation(at: now)
+        try check(store.creditTotal(accountIDs: duplicateIDs).value == 100 &&
+                  store.creditTotal(accountIDs: duplicateIDs, consumed: true).value == 6,
+                  "Multiple keys for the same origin cannot multiply pool totals")
+        let children = store.dashboardAccounts.filter { $0.parentAccountID.map(duplicateIDs.contains) == true }
+        try check(children.count == 2 && children.allSatisfy { $0.consumedPointsToday == 3 },
+                  "Each parent projects only the matching child total")
         print("PASS: site identity, filtering, gateway visibility, ordering and site totals")
     }
 

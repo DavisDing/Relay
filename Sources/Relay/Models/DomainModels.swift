@@ -23,7 +23,7 @@ public extension ProviderKind {
     /// User-facing provider name. Keep `rawValue` stable because it is persisted.
     var displayName: String {
         switch self {
-        case .workbuddy2api: return "WordBuddy2Api"
+        case .workbuddy2api: return "WorkBuddy2API Panel"
         default: return rawValue
         }
     }
@@ -63,7 +63,8 @@ public struct AccountModel: Identifiable, Sendable {
     public var parentAccountID: UUID?
     public var externalID: String?
     public var disabled: Bool
-    public var manualDisabled: Bool
+    public var panelInfo: WorkBuddyAccountInfo?
+    public var paused: Bool
     public var cooling: Bool
     public var consecutiveFailures: Int?
     
@@ -90,7 +91,8 @@ public struct AccountModel: Identifiable, Sendable {
                 parentAccountID: UUID? = nil,
                 externalID: String? = nil,
                 disabled: Bool = false,
-                manualDisabled: Bool = false,
+                panelInfo: WorkBuddyAccountInfo? = nil,
+                paused: Bool = false,
                 cooling: Bool = false,
                 consecutiveFailures: Int? = nil) {
         self.id = id
@@ -116,7 +118,8 @@ public struct AccountModel: Identifiable, Sendable {
         self.parentAccountID = parentAccountID
         self.externalID = externalID
         self.disabled = disabled
-        self.manualDisabled = manualDisabled
+        self.panelInfo = panelInfo
+        self.paused = paused
         self.cooling = cooling
         self.consecutiveFailures = consecutiveFailures
     }
@@ -128,9 +131,6 @@ public struct AccountDetailData: Sendable {
     public let spendPoints: [DailySpendPoint]
     public let modelUsages: [ModelUsageItem]
     public let deepSeekUsageReport: DeepSeekUsageReport?
-    /// Gateway-wide process totals; nil is unavailable, [] is known empty.
-    public let cumulativeModelUsages: [ModelUsageItem]?
-    public let modelStatsSince: Date?
 }
 
 /// Absence means removal only after a successful repository read.
@@ -173,7 +173,9 @@ public struct ModelUsageItem: Identifiable, Sendable {
     public let tokens: String
     public let tokenCount: Int64?
     public let cost: Decimal?
-    public let currency: Currency
+    public let currency: Currency?
+    public let creditMetrics: WorkBuddyMetrics?
+    public let partial: Bool
     public let percentage: Double?
     public let cacheHitRate: Decimal?
     
@@ -181,10 +183,12 @@ public struct ModelUsageItem: Identifiable, Sendable {
                 modelName: String,
                 tokens: String,
                 cost: Decimal?,
-                currency: Currency,
+                currency: Currency?,
                 percentage: Double?,
                 cacheHitRate: Decimal? = nil,
-                tokenCount: Int64? = nil) {
+                tokenCount: Int64? = nil, creditMetrics: WorkBuddyMetrics? = nil, partial: Bool = false) {
+        self.creditMetrics = creditMetrics
+        self.partial = partial
         self.id = id
         self.modelName = modelName
         self.tokens = tokens

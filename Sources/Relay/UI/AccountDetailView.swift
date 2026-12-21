@@ -18,8 +18,6 @@ struct AccountDetailContainerView: View {
                 account: data.account,
                 spendPoints: data.spendPoints,
                 modelUsages: data.modelUsages,
-                cumulativeModelUsages: data.cumulativeModelUsages,
-                modelStatsSince: data.modelStatsSince,
                 deepSeekUsageReport: data.deepSeekUsageReport,
                 dataErrorMessage: state.errorMessage,
                 health: historyID.map { store.health(for: $0) },
@@ -50,8 +48,6 @@ public struct AccountDetailView: View {
     public let account: AccountModel
     public let spendPoints: [DailySpendPoint]
     public let modelUsages: [ModelUsageItem]
-    public let cumulativeModelUsages: [ModelUsageItem]?
-    public let modelStatsSince: Date?
     public let deepSeekUsageReport: DeepSeekUsageReport?
     public let dataErrorMessage: String?
     public let health: AccountHealth?
@@ -66,8 +62,6 @@ public struct AccountDetailView: View {
         account: AccountModel,
         spendPoints: [DailySpendPoint] = [],
         modelUsages: [ModelUsageItem] = [],
-        cumulativeModelUsages: [ModelUsageItem]? = nil,
-        modelStatsSince: Date? = nil,
         deepSeekUsageReport: DeepSeekUsageReport? = nil,
         dataErrorMessage: String? = nil,
         health: AccountHealth? = nil,
@@ -80,8 +74,6 @@ public struct AccountDetailView: View {
         self.account = account
         self.spendPoints = spendPoints
         self.modelUsages = modelUsages
-        self.cumulativeModelUsages = cumulativeModelUsages
-        self.modelStatsSince = modelStatsSince
         self.deepSeekUsageReport = deepSeekUsageReport
         self.dataErrorMessage = dataErrorMessage
         self.health = health
@@ -95,7 +87,7 @@ public struct AccountDetailView: View {
     public var body: some View {
         let points = displayedHistoryPoints
         let models = selectedDailyModels
-        let items = account.kind == .workbuddy2api ? cumulativeModelUsages
+        let items = account.kind == .workbuddy2api ? DailyModelUsageService.panelModels(panelDay(selectedModelDate))
             : models.map { ModelUsageItem.items(from: $0, currency: account.currency) }
         VStack(spacing: 0) {
             RelayPageHeader(title: "账户详情", onBack: onClose,
@@ -112,10 +104,9 @@ public struct AccountDetailView: View {
                         DeepSeekUsageSection(report: deepSeekUsageReport)
                     }
                     ModelAnalysisPanel(items: items, dateLabel: selectedModelDateLabel,
-                        scope: account.kind == .workbuddy2api ? .processCredits : .dailySpend,
-                        processSince: modelStatsSince,
+                        scope: account.kind == .workbuddy2api ? .dailyCredits : .dailySpend,
                         unavailableMessage: account.kind == .workbuddy2api
-                            ? "暂未获取网关累计模型统计，请刷新账户。"
+                            ? "该日网关模型明细不可用。"
                             : historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate)
                                 ? "当天暂无可用模型明细，请刷新账户。"
                                 : "该日期暂无可用模型明细，可在编辑账户中回填历史。")
@@ -140,6 +131,9 @@ public struct AccountDetailView: View {
         }
         .frame(width: RelayVisualStyle.detailPanelWidth, height: RelayVisualStyle.detailPanelHeight)
         .relayPanelSurface(cornerRadius: RelayVisualStyle.panelCornerRadius)
+        .onChange(of: historyCalendar.startOfDay(for: presentationDate)) { _, _ in
+            selectedTrendDay = nil
+        }
         .onChange(of: points.map(\.id)) { _, _ in
             if let selectedTrendDay, !points.contains(where: { $0.day == selectedTrendDay }) {
                 self.selectedTrendDay = nil
@@ -207,24 +201,58 @@ public struct AccountDetailView: View {
         }
     }
 
+    private func panelDay(_ date: Date) -> WorkBuddyWindow? {
+        guard let id = historyAccountID else { return nil }
+        return DailyModelUsageService.panelWindow(accountID: id, day: date,
+            records: historyRecords ?? [], calendar: historyCalendar)
+    }
+
+    private func panelMetrics(_ window: WorkBuddyWindow?) -> WorkBuddyMetrics? {
+        window?.metrics(uid: account.externalID, realm: account.panelInfo?.realm)
+    }
+
+    private func pointsText(_ points: Decimal?) -> String {
+        points.map(RelayNumberFormatter.decimal) ?? "—"
+    }
+
+    private func usageSummary(_ usage: WorkBuddyMetrics?) -> String {
+        guard let usage else { return "未获取用量" }
+        func count(_ value: Int64?) -> String { value?.formatted() ?? "未知" }
+        return "尝试 \(usage.requests.formatted())，失败 \(count(usage.errors))，总 Token \(count(usage.totalTokens))，输入 \(count(usage.promptTokens))，输出 \(count(usage.completionTokens))，缓存命中 \(count(usage.cacheHitTokens))，未命中 \(count(usage.cacheMissTokens))"
+    }
+
     private var creditDetails: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let report = budgetSnapshot?.workBuddy
+        let today = panelDay(presentationDate)
+        let month = report?.month.flatMap { $0.from == historyCalendar.dateInterval(of: .month, for: presentationDate)?.start ? $0 : nil }
+        let dayMetrics = panelMetrics(today)
+        let monthMetrics = panelMetrics(month)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("可用积分").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                    Text(account.availablePoints.map { RelayNumberFormatter.decimal($0) } ?? "—")
-                        .font(RelayVisualStyle.amountFont)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("可用积分").font(.caption2).foregroundStyle(.secondary)
+                    Text(pointsText(account.availablePoints)).font(RelayVisualStyle.amountFont)
                         .lineLimit(1).minimumScaleFactor(0.6)
                 }
-                Spacer(minLength: 8)
-                Image(systemName: "bolt.fill").font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(.secondary).frame(width: 54, height: 54)
-                    .background(Color.primary.opacity(0.04), in: Circle()).accessibilityHidden(true)
+                Spacer()
+                VStack(alignment: .trailing, spacing: 5) {
+                    Text("今日已记录  " + pointsText(dayMetrics?.points))
+                        .help(usageSummary(dayMetrics)).accessibilityHint(usageSummary(dayMetrics))
+                    Text("本月已记录  " + pointsText(monthMetrics?.points))
+                        .help(usageSummary(monthMetrics)).accessibilityHint(usageSummary(monthMetrics))
+                }.font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             }
-            Text("网关积分独立统计，不与货币余额合计。")
-                .font(.system(size: 9)).foregroundStyle(.secondary)
+            if let message = report?.message { Text(message).foregroundStyle(.orange) }
+            if let today, report?.today == nil || health?.issue != nil {
+                Text("用量缓存 · " + today.to.formatted(date: .omitted, time: .standard))
+            }
+            if let month, let fetchedAt = budgetSnapshot?.fetchedAt, fetchedAt.timeIntervalSince(month.to) >= 1 {
+                Text("本月缓存 · " + month.to.formatted(date: .numeric, time: .shortened))
+            }
+            if let note = dayMetrics?.sampleNote { Text("今日" + note) }
+            if let note = monthMetrics?.sampleNote { Text("本月" + note) }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .font(.caption2).padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .relaySummarySurface()
     }
 
@@ -233,10 +261,23 @@ public struct AccountDetailView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("内部 UID：\(account.externalID ?? "—")")
                     .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                Text("系统停用：\(account.disabled ? "是" : "否") · 手动停用：\(account.manualDisabled ? "是" : "否") · 冷却：\(account.cooling ? "是" : "否")")
+                Text("停用：\(account.disabled ? "是" : "否") · 暂停选号：\(account.paused ? "是" : "否") · 冷却：\(account.cooling ? "是" : "否")")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-                Text("状态来自网关，只读展示；Relay 账户启停只控制本机采集。")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                if let info = account.panelInfo {
+                    Text("区域 " + (info.realm ?? "—") + " · 额度 " + pointsText(info.total))
+                    if let date = info.expiry {
+                        Text("最近到期 " + date.formatted(date: .numeric, time: .omitted) + " · " + pointsText(info.expiring) + " 积分")
+                    }
+                    if let limit = info.dailyLimit, limit > 0 {
+                        Text("网关日限额 (UTC+8)  " + pointsText(info.dailySpent) + " / " + pointsText(limit))
+                    }
+                    if info.reserveBlocked { Text("已达保留积分") }
+                    if info.capped { Text("已达日限额") }
+                    if let expiry = info.accessExpires {
+                        Text("授权到期 " + expiry.formatted(date: .numeric, time: .shortened))
+                    }
+                }
+                if let n = account.consecutiveFailures, n > 0 { Text("连续失败 \(n) 次") }
             }.padding(.top, 8)
         }
         .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -387,7 +428,7 @@ public struct AccountDetailView: View {
                 VStack(spacing: 7) {
                     Image(systemName: "chart.line.uptrend.xyaxis").font(.system(size: 18)).foregroundStyle(.tertiary)
                     Text("暂未积累趋势数据").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(account.kind == .workbuddy2api ? "后续刷新将记录积分增量，缺日不补零。" : "成功采集后形成趋势，缺失日期为未知。")
+                    Text(account.kind == .workbuddy2api ? "可在编辑网关中回填历史，缺日不补零。" : "成功采集后形成趋势，缺失日期为未知。")
                         .font(.system(size: 9)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity).frame(height: 94)
@@ -404,7 +445,7 @@ public struct AccountDetailView: View {
 
     private var trendExplanation: String {
         account.kind == .pipio ? "历史按已完成日期查询，今天由正常刷新更新。"
-            : account.kind == .workbuddy2api ? "根据 /v1/stats 的进程累计积分计算刷新增量；无法恢复未采集日期。"
+            : account.kind == .workbuddy2api ? "按本机自然日显示面板已记录的积分，缺少样本时留空。"
             : "平台历史使用手动填写的 userToken，按北京时间统计；缺失日期为未知。"
     }
 
@@ -417,16 +458,18 @@ public struct AccountDetailView: View {
     private var displayedHistoryPoints: [DailySpendPoint] {
         guard let historyRecords, let id = historyAccountID else { return Array(spendPoints.suffix(7)) }
         return DailyModelUsageService.trendPoints(accountID: id, provider: account.kind, records: historyRecords,
-            currency: account.currency, now: presentationDate, calendar: historyCalendar)
+            currency: account.currency, now: presentationDate, calendar: historyCalendar,
+            uid: account.externalID, realm: account.panelInfo?.realm)
     }
 
     @ViewBuilder
     private var historyCoverageControls: some View {
         if let historyRecords, let id = historyAccountID {
             let coverage = HistoryCoverage.calculate(records: historyRecords, accountID: id,
-                days: 7, now: presentationDate, calendar: historyCalendar, currency: account.currency)
+                days: 7, now: presentationDate, calendar: historyCalendar, currency: account.currency,
+                panel: account.kind == .workbuddy2api, uid: account.externalID, realm: account.panelInfo?.realm)
             if !coverage.isComplete {
-                Text("有效金额 \(coverage.knownDays)/7 天 · 缺失日期为未知")
+                Text((account.kind == .workbuddy2api ? "已记录积分 " : "有效金额 ") + "\(coverage.knownDays)/7 天 · 缺失日期为未知")
                     .font(.system(size: 9)).foregroundStyle(.secondary)
             }
         }
@@ -435,7 +478,6 @@ public struct AccountDetailView: View {
     private var selectedModelDate: Date { selectedTrendDay ?? historyCalendar.startOfDay(for: presentationDate) }
 
     private var selectedModelDateLabel: String {
-        if account.kind == .workbuddy2api { return "进程累计" }
         if historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate) { return "今日" }
         let formatter = DateFormatter()
         formatter.calendar = historyCalendar; formatter.timeZone = historyCalendar.timeZone
@@ -454,22 +496,37 @@ public struct AccountDetailView: View {
         let snapshot = budgetSnapshot
         let requestCount = snapshot?.requestCount.flatMap { $0 >= 0 ? $0 : nil }
         let sameMonth = snapshot.map { historyCalendar.isDate($0.fetchedAt, equalTo: presentationDate, toGranularity: .month) } ?? false
-        let requests = account.kind == .deepseek && !sameMonth ? nil : requestCount
-        let tokens = account.kind == .workbuddy2api
-            ? (snapshot?.modelUsages == nil ? nil : snapshot?.workBuddyStats?.total.totalTokens)
-            : DailyModelUsageService.tokenCount(models)
-        let requestTitle = account.kind == .deepseek ? "本月请求" : account.kind == .workbuddy2api ? "进程累计请求" : "账户累计请求"
-        let tokenTitle = account.kind == .workbuddy2api ? "进程 Token" : selectedModelDateLabel + " Token"
-        return HStack(spacing: 6) {
-            Text(requestTitle).foregroundStyle(.secondary)
-            Text(requests.map(RelayNumberFormatter.tokens) ?? "—").monospacedDigit()
-                .help((account.kind == .workbuddy2api ? "网关进程累计请求：" : account.kind == .pipio ? "账户累计请求：" : "本月请求：")
-                    + (requests.map { $0.formatted() } ?? "未知"))
-            Spacer(minLength: 2)
-            Text(tokenTitle).foregroundStyle(.secondary)
-            Text(tokens.flatMap { $0 >= 0 ? RelayNumberFormatter.tokens($0) : nil } ?? "—").monospacedDigit()
-                .help((account.kind == .workbuddy2api ? "网关全部账号本进程总 Token：" : "该日已获取模型 Token 合计：")
-                    + (tokens.map { $0.formatted() } ?? "未知"))
+        let panel = account.kind == .workbuddy2api
+        let window = panel ? panelDay(selectedModelDate) : nil
+        let selected = panelMetrics(window)
+        let requests = panel ? selected?.requests : (account.kind == .deepseek && !sameMonth ? nil : requestCount)
+        let tokens = panel ? selected?.totalTokens : DailyModelUsageService.tokenCount(models)
+        let requestTitle = account.kind == .deepseek ? "本月请求" : panel ? selectedModelDateLabel + "尝试" : "账户累计请求"
+        let tokenTitle = selectedModelDateLabel + " Token"
+        func number(_ value: Int64?) -> String { value?.formatted() ?? "未知" }
+        let requestHelp = panel
+            ? "请求尝试 \(number(requests))，其中失败 \(number(selected?.errors))，含重试"
+            : requestTitle + " " + number(requests)
+        let tokenHelp = panel
+            ? usageSummary(selected)
+            : "该日已获取模型 Token 合计 " + number(tokens)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(requestTitle).foregroundStyle(.secondary)
+                Text(requests.map(RelayNumberFormatter.tokens) ?? "—").monospacedDigit()
+                    .help(requestHelp).accessibilityLabel(requestHelp)
+                Spacer(minLength: 2)
+                Text(tokenTitle).foregroundStyle(.secondary)
+                Text(tokens.flatMap { $0 >= 0 ? RelayNumberFormatter.tokens($0) : nil } ?? "—").monospacedDigit()
+                    .help(tokenHelp).accessibilityLabel(tokenHelp)
+            }
+            if let window, !historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate) {
+                let end = historyCalendar.date(byAdding: .day, value: 1, to: window.from)?.addingTimeInterval(-1)
+                let coverage = window.to != end ? "截至 " + window.to.formatted(date: .omitted, time: .standard)
+                    : window.partial ? "部分覆盖" : nil
+                let notes = [selected?.sampleNote, coverage, window.storageWarning ? "面板保存异常" : nil].compactMap { $0 }
+                if !notes.isEmpty { Text(notes.joined(separator: " · ")).foregroundStyle(.secondary) }
+            }
         }
         .font(.caption2).lineLimit(1).minimumScaleFactor(0.85)
     }
@@ -479,7 +536,7 @@ public struct AccountDetailView: View {
               let scheme = url.scheme?.lowercased(),
               ["https", "http"].contains(scheme),
               url.host != nil else { return nil }
-        return url
+        return account.kind == .workbuddy2api ? url.appendingPathComponent("panel/") : url
     }
 
     private func openAccountWebsite() {

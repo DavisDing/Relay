@@ -2,7 +2,7 @@ import SwiftUI
 
 public enum ModelAnalysisScope {
     case dailySpend
-    case processCredits
+    case dailyCredits
 }
 
 /// One aligned row per model, with an explicit reporting scope and unit.
@@ -10,18 +10,16 @@ public struct ModelAnalysisPanel: View {
     public let items: [ModelUsageItem]?
     public let dateLabel: String
     public let scope: ModelAnalysisScope
-    public let processSince: Date?
     public let unavailableMessage: String
     @State private var sort: ModelAnalysisSort = .spend
     @State private var topFive = false
 
     public init(items: [ModelUsageItem]?, dateLabel: String = "今日",
-                scope: ModelAnalysisScope = .dailySpend, processSince: Date? = nil,
+                scope: ModelAnalysisScope = .dailySpend,
                 unavailableMessage: String = "该日期暂无可用模型明细。") {
         self.items = items
         self.dateLabel = dateLabel
         self.scope = scope
-        self.processSince = processSince
         self.unavailableMessage = unavailableMessage
     }
 
@@ -30,20 +28,20 @@ public struct ModelAnalysisPanel: View {
             Divider().opacity(0.45)
             HStack(spacing: 6) {
                 Text("模型用量").font(RelayVisualStyle.sectionFont).accessibilityAddTraits(.isHeader)
-                Text(dateLabel).font(.caption2).foregroundStyle(.secondary)
+                Text(scope == .dailyCredits ? "网关全部账户 · " + dateLabel : dateLabel).font(.caption2).foregroundStyle(.secondary)
                 Spacer(minLength: 2)
                 if let items, !items.isEmpty {
                     Menu {
                         Picker("排序", selection: $sort) {
                             ForEach(ModelAnalysisSort.allCases) {
-                                Text(scope == .processCredits && $0 == .spend ? "积分" : $0.rawValue).tag($0)
+                                Text(scope == .dailyCredits && $0 == .spend ? "积分" : $0.rawValue).tag($0)
                             }
                         }
                         Divider()
                         Toggle("仅显示 Top 5", isOn: $topFive)
                     } label: {
                         HStack(spacing: 3) {
-                            Text((topFive ? "Top 5 · " : "按") + (scope == .processCredits && sort == .spend ? "积分" : sort.rawValue))
+                            Text((topFive ? "Top 5 · " : "按") + (scope == .dailyCredits && sort == .spend ? "积分" : sort.rawValue))
                             Image(systemName: "chevron.down").font(.system(size: 8, weight: .medium))
                         }.font(.caption2).foregroundStyle(.secondary)
                     }
@@ -51,12 +49,6 @@ public struct ModelAnalysisPanel: View {
                     .foregroundStyle(.secondary).tint(.secondary).fixedSize()
                     .accessibilityLabel("模型排序与 Top 5")
                 }
-            }
-            if scope == .processCredits {
-                Text("网关全部模型累计，不随趋势日期切换")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
-                    .help(processScopeDetail)
-                    .accessibilityLabel(processScopeDetail)
             }
             if let items, !items.isEmpty {
                 let analysis = ModelAnalysisService.analyze(items, sort: sort, topFive: topFive)
@@ -68,8 +60,8 @@ public struct ModelAnalysisPanel: View {
                     column(spendTitle)
                 }
                 .font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
-                .help(scope == .processCredits
-                    ? "积分/百万：本进程累计积分 ÷ 本进程总 Token × 100 万；未知值显示 --。"
+                .help(scope == .dailyCredits
+                    ? "积分按面板扣费样本 Token 折算，缺少样本时显示 --。"
                     : "费用/百万：当日消费 ÷ 当日总 Token × 100 万；未知值显示 --。")
                 VStack(spacing: 2) {
                     ForEach(analysis.rows) { row in
@@ -82,15 +74,16 @@ public struct ModelAnalysisPanel: View {
                                 .accessibilityLabel("总 Token：\(row.item.tokens)")
                             column(row.item.cacheHitRate.map(RelayNumberFormatter.percent) ?? "--")
                                 .accessibilityLabel("缓存占比：" + (row.item.cacheHitRate.map(RelayNumberFormatter.percent) ?? "未知"))
-                            let unitCost = row.costPerMillionTokens.map { amountText($0.amount, currency: $0.currency) }
+                            let unitCost = row.unitAmount.map { amountText($0, currency: row.item.currency) }
                             let spend = row.item.cost.map { amountText($0, currency: row.item.currency) }
-                            column(row.costPerMillionTokens.map { compactAmountText($0.amount, currency: $0.currency) } ?? "--")
+                            let note = row.item.creditMetrics?.sampleNote.map { " · " + $0 } ?? ""
+                            column(row.unitAmount.map { compactAmountText($0, currency: row.item.currency) } ?? "--")
                                 .help(unitCostTitle + "：" + (unitCost ?? "未知"))
                                 .accessibilityLabel(unitCostTitle + "：" + (unitCost ?? "未知"))
                             column(row.item.cost.map { compactAmountText($0, currency: row.item.currency) } ?? "--")
-                                .help(spendTitle + "：" + (spend ?? "未知")
+                                .help(spendTitle + "：" + (spend ?? "未知") + note
                                     + "；" + shareTitle + (row.spendShare.map { "：" + RelayNumberFormatter.percent($0) } ?? "未知"))
-                                .accessibilityLabel(spendTitle + "：" + (spend ?? "未知"))
+                                .accessibilityLabel(spendTitle + "：" + (spend ?? "未知") + note)
                         }
                         .font(.caption2).monospacedDigit()
                         .frame(minHeight: 18)
@@ -98,33 +91,28 @@ public struct ModelAnalysisPanel: View {
                     }
                 }
             } else {
-                Text(items == nil ? unavailableMessage : scope == .processCredits
-                    ? "网关暂无累计模型记录。" : "该日期没有模型消耗记录。")
+                Text(items == nil ? unavailableMessage : scope == .dailyCredits
+                    ? "当天网关没有模型记录。" : "该日期没有模型消耗记录。")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
     }
 
-    private var unitCostTitle: String { scope == .processCredits ? "积分/百万" : "费用/百万" }
-    private var spendTitle: String { scope == .processCredits ? "累计积分" : "当日消费" }
+    private var unitCostTitle: String { scope == .dailyCredits ? "积分/百万" : "费用/百万" }
+    private var spendTitle: String { scope == .dailyCredits ? "当日积分" : "当日消费" }
     private var shareTitle: String {
-        scope == .processCredits ? "已获取模型累计积分占比" : "已获取模型消费占比"
+        scope == .dailyCredits ? "已获取模型当日积分占比" : "已获取模型消费占比"
     }
-    private var processScopeDetail: String {
-        let explanation = "网关全部模型的进程累计统计；网关重启后重新累计，不随趋势日期切换。"
-        guard let processSince else { return explanation }
-        return explanation + "统计起点：" + processSince.formatted(date: .numeric, time: .shortened)
-    }
-    private func amountText(_ amount: Decimal, currency: Currency) -> String {
+    private func amountText(_ amount: Decimal, currency: Currency?) -> String {
         guard !amount.isNaN, amount >= 0 else { return "--" }
-        return scope == .processCredits ? RelayNumberFormatter.decimal(amount)
-            : RelayNumberFormatter.money(amount, currency: currency)
+        guard let currency else { return RelayNumberFormatter.decimal(amount) }
+        return RelayNumberFormatter.money(amount, currency: currency)
     }
 
-    private func compactAmountText(_ amount: Decimal, currency: Currency) -> String {
+    private func compactAmountText(_ amount: Decimal, currency: Currency?) -> String {
         guard !amount.isNaN, amount >= 0 else { return "--" }
-        return scope == .processCredits ? RelayNumberFormatter.compactDecimal(amount)
-            : RelayNumberFormatter.compactMoney(amount, currency: currency)
+        guard let currency else { return RelayNumberFormatter.compactDecimal(amount) }
+        return RelayNumberFormatter.compactMoney(amount, currency: currency)
     }
 
     private func column(_ text: String) -> some View {

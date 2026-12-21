@@ -33,7 +33,7 @@ public enum ProviderError: Error, Sendable, Equatable, LocalizedError {
         case .incompatibleResponse: return "供应商响应格式不兼容。"
         case .missingRate: return "账户缺少可靠的汇率或配额换算参数。"
         case .unsupportedProvider: return "当前供应商暂未实现。"
-        case .wrongService: return "目标站点不是 WordBuddy2Api 网关。"
+        case .wrongService: return "目标站点不是 WorkBuddy2API Panel 网关。"
         }
     }
 }

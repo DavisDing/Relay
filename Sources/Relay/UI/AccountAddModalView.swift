@@ -156,7 +156,7 @@ public struct AccountAddModalView: View {
                 Text("网关 API Key（仅本机保存）").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
                 SecureField("Bearer API Key", text: $workbuddyApiKey).relayFormField().accessibilityLabel("网关 API Key")
             }
-            Text("从 /status 读取内部账号状态和积分；Relay 只进行只读采集。")
+            Text("只读获取账号、积分和面板用量。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -307,7 +307,8 @@ public struct AccountAddModalView: View {
     private func probeDescription(_ snapshot: ProviderSnapshot) -> String {
         if let children = snapshot.subAccounts {
             let points = snapshot.creditMetrics?.available.map { RelayNumberFormatter.decimal($0) } ?? "--"
-            return "网关连接成功：\(children.count) 个内部账号，可用积分 \(points)"
+            let usage = snapshot.workBuddy?.message ?? (snapshot.workBuddy?.today == nil ? "用量不可用" : "用量可读")
+            return "已连接 · \(children.count) 个账号 · 可用积分 \(points) · \(usage)"
         }
         let balance = snapshot.balance.map { "余额 \(RelayNumberFormatter.money($0.amount, currency: $0.currency))" } ?? "余额 --"
         let today = snapshot.todaySpend.map { "今日消耗 \(RelayNumberFormatter.money($0.amount, currency: $0.currency))" } ?? "今日消耗未支持"

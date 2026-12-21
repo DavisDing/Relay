@@ -49,19 +49,31 @@ struct RelayVisualPreview {
         let gateway = AccountConfiguration(displayName: "本地网关", providerKind: .workbuddy2api,
             siteOrigin: URL(string: "http://localhost:7863")!, sortOrder: 3)
         try repository.upsertAccount(gateway)
+        let calendar = Calendar.current
+        let totals = WorkBuddyMetrics(requests: 824, totalTokens: 1_900_000, cacheHitTokens: 430, cacheMissTokens: 570,
+            credits: 1280, creditSamples: 824, creditTokens: 1_900_000)
+        var usageWindow = WorkBuddyWindow(from: calendar.startOfDay(for: now), to: now, totals: totals,
+            accounts: [.init(key: "preview-1", realm: nil, metrics: totals)],
+            models: [.init(key: "gateway-model", realm: nil, metrics: totals)])
         try repository.upsertSnapshot(ProviderSnapshot(accountID: gateway.id, balance: nil,
             todaySpend: nil, monthSpend: nil, requestCount: 824,
-            modelUsages: [ModelUsageSummary(modelName: "gateway-model", tokenCount: 1_900_000, requestCount: 824,
-                cacheHitRate: Decimal(string: "0.43"), spend: MoneyValue(amount: 1280, currency: .cny))],
             capabilities: [.creditBalance, .modelUsage], freshness: .fresh,
             rate: AccountRate(accountID: gateway.id, source: .providerNativeCurrency, nativeCurrency: .cny),
-            subAccounts: [
+            creditMetrics: CreditMetrics(available: 12480), subAccounts: [
                 ProviderSubAccountSnapshot(parentAccountID: gateway.id, externalID: "preview-1", displayName: "开发子账户",
                     availablePoints: 10_000, consecutiveFailures: 0),
                 ProviderSubAccountSnapshot(parentAccountID: gateway.id, externalID: "preview-2", displayName: "测试子账户",
                     availablePoints: 2480, consecutiveFailures: 2)
-            ], workBuddyStats: WorkBuddyStatsSnapshot(since: now.addingTimeInterval(-86400),
-                total: WorkBuddyStatsCounter(requests: 824, totalTokens: 1_900_000, credit: 1280))))
+            ], workBuddy: WorkBuddyReport(today: usageWindow, month: usageWindow)))
+        for offset in -6...0 {
+            let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now))!
+            var metrics = totals
+            metrics.credits = 1280 + Decimal(offset * 80)
+            usageWindow = WorkBuddyWindow(from: day, to: min(now, calendar.date(byAdding: .day, value: 1, to: day)!.addingTimeInterval(-1)),
+                totals: metrics, accounts: [.init(key: "preview-1", realm: nil, metrics: metrics)],
+                models: [.init(key: "gateway-model", realm: nil, metrics: metrics)])
+            try repository.upsertDailyUsage(DailyUsageRecord(accountID: gateway.id, day: day, spend: nil, workBuddy: usageWindow))
+        }
         let store = RelayStore(repository: repository, credentialStore: InMemoryCredentialStore(),
             adapters: ProviderAdapterRegistry(adapters: []), automaticallyRefresh: false)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 700),

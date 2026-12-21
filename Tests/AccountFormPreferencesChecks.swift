@@ -11,7 +11,11 @@ private struct FormPreferencesAdapter: ProviderAdapter {
     }
     func fetchSnapshot(for account: AccountConfiguration, credential: ProviderCredential, rate: AccountRate,
                        now: Date, calendar: Calendar) async throws -> ProviderSnapshot {
-        ProviderSnapshot(accountID: account.id, balance: MoneyValue(amount: 50, currency: .cny),
+        if kind == .workbuddy2api {
+            return ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
+                requestCount: nil, capabilities: [], freshness: .fresh, fetchedAt: now, rate: rate)
+        }
+        return ProviderSnapshot(accountID: account.id, balance: MoneyValue(amount: 50, currency: .cny),
                          todaySpend: MoneyValue(amount: 2, currency: .cny), monthSpend: MoneyValue(amount: 10, currency: .cny),
                          requestCount: nil, capabilities: [.balance, .monthlyUsage], freshness: .fresh, fetchedAt: now, rate: rate)
     }
@@ -258,7 +262,9 @@ enum AccountFormPreferencesChecks {
             adapters: .init(adapters: [adapter]), rateService: rates)
         let gateway = try await service.addAccount(AccountDraft(displayName: "gateway", providerKind: .workbuddy2api,
             baseURL: "https://a.invalid", credential: ProviderCredential(secret: "offline")))
-        let record = DailyUsageRecord(accountID: gateway.id, day: Date(), spend: MoneyValue(amount: 4, currency: .cny))
+        let day = Calendar.current.startOfDay(for: Date())
+        let record = DailyUsageRecord(accountID: gateway.id, day: day, spend: nil,
+            workBuddy: WorkBuddyWindow(from: day, to: Date(), totals: WorkBuddyMetrics(requests: 1, credits: 4, creditSamples: 1)))
         try repo.upsertDailyUsage(record)
         let original = try repo.syncData()
         try check(!original.snapshots.isEmpty && gateway.lowBalanceThreshold == nil, "Gateway has baseline but no currency threshold")

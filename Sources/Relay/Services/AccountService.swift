@@ -97,8 +97,12 @@ public final class AccountService {
 
         var history: [DailyUsageRecord]
         do {
-            history = try await adapter.fetchDailyUsage(for: account, credential: draft.credential, rate: rate,
-                endingAt: snapshot.fetchedAt, days: 7, calendar: historyCalendar)
+            if account.providerKind == .workbuddy2api && (snapshot.workBuddy?.today == nil || snapshot.workBuddy?.issue != nil) {
+                history = []
+            } else {
+                history = try await adapter.fetchDailyUsage(for: account, credential: draft.credential, rate: rate,
+                    endingAt: snapshot.fetchedAt, days: 7, calendar: historyCalendar)
+            }
         } catch is CancellationError { throw CancellationError() }
         catch { history = [] }
         try Task.checkCancellation()
@@ -106,8 +110,8 @@ public final class AccountService {
         history = history.filter { $0.accountID == account.id && historyCalendar.startOfDay(for: $0.day) < today }
         // Normalize duplicate provider days before the one business-data commit.
         history = Array(Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }).values)
-        if account.providerKind != .workbuddy2api {
-            history.append(DailyUsageRecord(accountID: account.id, day: today, spend: snapshot.todaySpend, modelUsages: snapshot.modelUsages, updatedAt: snapshot.fetchedAt))
+        if let record = snapshot.todayRecord(for: account.providerKind, calendar: historyCalendar) {
+            history.append(record)
         }
         try await credentialStore.save(draft.credential, reference: account.credentialReference)
         do {

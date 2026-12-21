@@ -7,11 +7,17 @@ public struct HistoryCoverage: Sendable, Equatable {
     public var isComplete: Bool { missingDays.isEmpty }
 
     public static func calculate(records: [DailyUsageRecord], accountID: UUID, days: Int,
-                                 now: Date = Date(), calendar: Calendar = .current, currency: Currency? = nil) -> Self {
+                                 now: Date = Date(), calendar: Calendar = .current, currency: Currency? = nil,
+                                 panel: Bool = false, uid: String? = nil, realm: String? = nil) -> Self {
         let count = days == 30 ? 30 : 7
         let today = calendar.startOfDay(for: now)
         let known = Set(records.filter { record in
-            guard record.accountID == accountID, let spend = record.spend,
+            guard record.accountID == accountID else { return false }
+            if panel {
+                return record.day == calendar.startOfDay(for: record.day)
+                    && record.workBuddy?.metrics(uid: uid, realm: realm)?.points != nil
+            }
+            guard let spend = record.spend,
                   !spend.amount.isNaN, spend.amount >= 0 else { return false }
             return currency == nil || spend.currency == currency
         }.map { calendar.startOfDay(for: $0.day) })
@@ -32,7 +38,7 @@ public struct HistoryBackfillState: Sendable, Equatable {
     public var progress: Double { Double(processedDays) / Double(max(1, requestedDays - 1)) }
     public init(requestedDays: Int, processedDays: Int = 0, availableDays: Int = 0,
                 phase: Phase = .queued, message: String = "等待历史查询") {
-        self.requestedDays = requestedDays == 30 ? 30 : 7
+        self.requestedDays = requestedDays == 2 ? 2 : (requestedDays == 30 ? 30 : 7)
         self.processedDays = processedDays
         self.availableDays = availableDays
         self.phase = phase

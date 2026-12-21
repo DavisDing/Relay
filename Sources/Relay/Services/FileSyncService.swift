@@ -397,6 +397,7 @@ public enum FileSyncService {
               payload.settings.schemaVersion == RelaySettings.currentSchemaVersion else {
             throw FileSyncError.unsupportedVersion
         }
+        guard payload.hasValidPanelUsage else { throw LocalRepositoryError.corruptData }
         return payload
     }
 

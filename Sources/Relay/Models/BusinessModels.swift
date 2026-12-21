@@ -228,67 +228,6 @@ public enum DataFreshness: String, Codable, Sendable {
     case partial
 }
 
-public struct WorkBuddyStatsCounter: Codable, Sendable, Equatable {
-    public let requests: Int64
-    public let success: Int64
-    public let failed: Int64
-    public let streaming: Int64
-    public let promptTokens: Int64
-    public let completionTokens: Int64
-    public let totalTokens: Int64
-    public let cacheHitTokens: Int64
-    public let cacheMissTokens: Int64
-    public let cacheWriteTokens: Int64
-    public let credit: Decimal
-
-    public init(
-        requests: Int64 = 0,
-        success: Int64 = 0,
-        failed: Int64 = 0,
-        streaming: Int64 = 0,
-        promptTokens: Int64 = 0,
-        completionTokens: Int64 = 0,
-        totalTokens: Int64 = 0,
-        cacheHitTokens: Int64 = 0,
-        cacheMissTokens: Int64 = 0,
-        cacheWriteTokens: Int64 = 0,
-        credit: Decimal = .zero
-    ) {
-        self.requests = requests
-        self.success = success
-        self.failed = failed
-        self.streaming = streaming
-        self.promptTokens = promptTokens
-        self.completionTokens = completionTokens
-        self.totalTokens = totalTokens
-        self.cacheHitTokens = cacheHitTokens
-        self.cacheMissTokens = cacheMissTokens
-        self.cacheWriteTokens = cacheWriteTokens
-        self.credit = credit
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case requests, success, failed, streaming
-        case promptTokens = "prompt_tokens"
-        case completionTokens = "completion_tokens"
-        case totalTokens = "total_tokens"
-        case cacheHitTokens = "cache_hit_tokens"
-        case cacheMissTokens = "cache_miss_tokens"
-        case cacheWriteTokens = "cache_write_tokens"
-        case credit
-    }
-}
-
-public struct WorkBuddyStatsSnapshot: Codable, Sendable, Equatable {
-    public let since: Date
-    public let total: WorkBuddyStatsCounter
-
-    public init(since: Date, total: WorkBuddyStatsCounter) {
-        self.since = since
-        self.total = total
-    }
-}
-
 public struct ModelUsageSummary: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let modelName: String
@@ -344,9 +283,9 @@ public struct ProviderSubAccountSnapshot: Codable, Sendable, Equatable, Identifi
     public let displayName: String
     public let availablePoints: Decimal?
     public let disabled: Bool
-    public let manualDisabled: Bool
+    public let paused: Bool
     public let cooling: Bool
-    public let statusMessage: String?
+    public let panelInfo: WorkBuddyAccountInfo?
     /// The gateway may omit the current failure streak.
     public let consecutiveFailures: Int?
     public let fetchedAt: Date
@@ -357,9 +296,9 @@ public struct ProviderSubAccountSnapshot: Codable, Sendable, Equatable, Identifi
         displayName: String,
         availablePoints: Decimal?,
         disabled: Bool = false,
-        manualDisabled: Bool = false,
+        paused: Bool = false,
         cooling: Bool = false,
-        statusMessage: String? = nil,
+        panelInfo: WorkBuddyAccountInfo? = nil,
         consecutiveFailures: Int? = nil,
         fetchedAt: Date = Date()
     ) {
@@ -369,9 +308,9 @@ public struct ProviderSubAccountSnapshot: Codable, Sendable, Equatable, Identifi
         self.displayName = displayName
         self.availablePoints = availablePoints
         self.disabled = disabled
-        self.manualDisabled = manualDisabled
+        self.paused = paused
         self.cooling = cooling
-        self.statusMessage = statusMessage
+        self.panelInfo = panelInfo
         self.consecutiveFailures = consecutiveFailures
         self.fetchedAt = fetchedAt
     }
@@ -390,12 +329,11 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
     public let rate: AccountRate
     public let creditMetrics: CreditMetrics?
     public let subAccounts: [ProviderSubAccountSnapshot]?
-    /// Process-lifetime workbuddy2api statistics used as the deduplication baseline.
-    public let workBuddyStats: WorkBuddyStatsSnapshot?
+    public let workBuddy: WorkBuddyReport?
 
     private enum CodingKeys: String, CodingKey {
         case accountID, balance, todaySpend, monthSpend, requestCount, modelUsages
-        case capabilities, freshness, fetchedAt, rate, creditMetrics, subAccounts, workBuddyStats
+        case capabilities, freshness, fetchedAt, rate, creditMetrics, subAccounts, workBuddy
     }
 
     public init(from decoder: Decoder) throws {
@@ -412,7 +350,7 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
         rate = try c.decode(AccountRate.self, forKey: .rate)
         creditMetrics = try c.decodeIfPresent(CreditMetrics.self, forKey: .creditMetrics)
         subAccounts = try c.decodeIfPresent([ProviderSubAccountSnapshot].self, forKey: .subAccounts)
-        workBuddyStats = try c.decodeIfPresent(WorkBuddyStatsSnapshot.self, forKey: .workBuddyStats)
+        workBuddy = try c.decodeIfPresent(WorkBuddyReport.self, forKey: .workBuddy)
     }
 
     public init(
@@ -428,7 +366,7 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
         rate: AccountRate,
         creditMetrics: CreditMetrics? = nil,
         subAccounts: [ProviderSubAccountSnapshot]? = nil,
-        workBuddyStats: WorkBuddyStatsSnapshot? = nil
+        workBuddy: WorkBuddyReport? = nil
     ) {
         self.accountID = accountID
         self.balance = balance
@@ -442,7 +380,7 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
         self.rate = rate
         self.creditMetrics = creditMetrics
         self.subAccounts = subAccounts
-        self.workBuddyStats = workBuddyStats
+        self.workBuddy = workBuddy
     }
 }
 
@@ -576,20 +514,22 @@ public struct DailyUsageRecord: Codable, Sendable, Equatable, Identifiable {
     public let spend: MoneyValue?
     /// nil means unavailable; [] means a known empty day.
     public let modelUsages: [ModelUsageSummary]?
+    public let workBuddy: WorkBuddyWindow?
     public let updatedAt: Date
 
-    public init(accountID: UUID, day: Date, spend: MoneyValue?, modelUsages: [ModelUsageSummary]? = nil, updatedAt: Date = Date()) {
+    public init(accountID: UUID, day: Date, spend: MoneyValue?, modelUsages: [ModelUsageSummary]? = nil, workBuddy: WorkBuddyWindow? = nil, updatedAt: Date = Date()) {
         self.id = "\(accountID.uuidString)-\(Int(day.timeIntervalSince1970))"
         self.accountID = accountID
         self.day = day
         self.spend = spend
         self.modelUsages = modelUsages
+        self.workBuddy = workBuddy
         self.updatedAt = updatedAt
     }
 }
 
 public struct RelaySyncData: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
     public let schemaVersion: Int
     public let exportedAt: Date
     public let accounts: [AccountConfiguration]

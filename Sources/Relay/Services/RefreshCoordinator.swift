@@ -219,65 +219,48 @@ public final class RefreshCoordinator {
             calendar: calendar
         )
         try Task.checkCancellation()
-        // If an older gateway has no /v1/stats endpoint, keep the previous
-        // stats baseline so a later successful response is not counted twice.
-        let fetchedWithStats: ProviderSnapshot
-        if account.providerKind == .workbuddy2api,
-           fetched.workBuddyStats == nil,
-           let oldStats = oldSnapshot?.workBuddyStats {
-            fetchedWithStats = ProviderSnapshot(
-                accountID: fetched.accountID,
-                balance: fetched.balance,
-                todaySpend: fetched.todaySpend,
-                monthSpend: fetched.monthSpend,
-                requestCount: fetched.requestCount,
-                modelUsages: fetched.modelUsages,
-                capabilities: fetched.capabilities,
-                freshness: fetched.freshness,
-                fetchedAt: fetched.fetchedAt,
-                rate: fetched.rate,
-                creditMetrics: fetched.creditMetrics,
-                subAccounts: fetched.subAccounts,
-                workBuddyStats: oldStats
-            )
-        } else {
-            fetchedWithStats = fetched
-        }
-        // Rate freshness is independent of the native balance/usage response.
-        // Cross-currency aggregation checks the rate's validity separately.
-        let snapshot = fetchedWithStats
-        var dailyRecord: DailyUsageRecord?
-        if account.providerKind == .workbuddy2api, let currentStats = snapshot.workBuddyStats {
-            let previousStats = oldSnapshot?.workBuddyStats
-            let delta: Decimal
-            if let previousStats, previousStats.since == currentStats.since {
-                delta = max(currentStats.total.credit - previousStats.total.credit, .zero)
-            } else {
-                // A changed `since` means the gateway process restarted. The
-                // new process starts at zero, so its current total is a new epoch.
-                delta = max(currentStats.total.credit, .zero)
+        let historyCalendar = account.providerKind == .deepseek ? DeepSeekUsageService.historyCalendar : calendar
+        var snapshot = fetched
+        var dailyRecord = fetched.todayRecord(for: account.providerKind, calendar: historyCalendar)
+        var closeYesterday = false
+        if var report = fetched.workBuddy, account.providerKind == .workbuddy2api {
+            if report.issue == .limited {
+                let until = scheduler.recordRateLimit(for: account.siteOrigin, retryAfter: report.retryAfter)
+                historyRequestGate.recordRateLimit(account.siteOrigin, until: until)
             }
-            if delta > 0 {
-                let day = calendar.startOfDay(for: snapshot.fetchedAt)
-                let existing = try repository.dailyUsage(accountID: account.id, limit: nil)
-                    .first(where: { calendar.isDate($0.day, inSameDayAs: day) })
-                let amount = (existing?.spend?.currency == .cny ? existing?.spend?.amount : nil) ?? .zero
-                dailyRecord = DailyUsageRecord(
-                    accountID: account.id,
-                    day: day,
-                    spend: MoneyValue(amount: amount + delta, currency: .cny),
-                    updatedAt: snapshot.fetchedAt
-                )
+            if let record = dailyRecord, let window = report.today {
+                let history = try repository.dailyUsage(accountID: account.id, limit: nil)
+                let existing = history.first(where: { $0.id == record.id })?.workBuddy
+                if !window.canReplace(existing) {
+                    dailyRecord = nil
+                    report.today = nil
+                    report.issue = .reset
+                } else if let prior = oldSnapshot, report.issue == nil {
+                    let yesterday = calendar.date(byAdding: .day, value: -1, to: window.from)
+                    let last = history.first(where: { $0.day == yesterday })?.workBuddy
+                    // A status-only refresh after midnight must not suppress the first successful recheck.
+                    closeYesterday = (prior.fetchedAt < window.from || prior.workBuddy?.today == nil)
+                        && last?.to != window.from.addingTimeInterval(-1)
+                }
             }
-        } else if account.providerKind != .workbuddy2api {
-            let historyCalendar = account.providerKind == .deepseek
-                ? DeepSeekUsageService.historyCalendar
-                : calendar
-            let day = historyCalendar.startOfDay(for: snapshot.fetchedAt)
-            dailyRecord = DailyUsageRecord(accountID: account.id, day: day, spend: snapshot.todaySpend, modelUsages: snapshot.modelUsages, updatedAt: snapshot.fetchedAt)
+            if let previous = oldSnapshot?.workBuddy?.month,
+               previous.from == calendar.dateInterval(of: .month, for: fetched.fetchedAt)?.start,
+               previous.to <= fetched.fetchedAt, report.month?.canReplace(previous) != true {
+                if report.month != nil { report.issue = .reset }
+                report.month = previous
+            }
+            if report.issue == .reset || (report.month != nil && fetched.workBuddy?.month == nil) {
+                var capabilities = fetched.capabilities
+                if report.today == nil { capabilities.subtract([.requestCount, .modelUsage, .todayUsage]) }
+                snapshot = ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil,
+                    monthSpend: nil, requestCount: report.today?.totals.requests,
+                    capabilities: capabilities, freshness: .partial, fetchedAt: fetched.fetchedAt, rate: fetched.rate,
+                    creditMetrics: CreditMetrics(available: fetched.creditMetrics?.available,
+                                                 consumedToday: report.today?.totals.points),
+                    subAccounts: fetched.subAccounts, workBuddy: report)
+            }
         }
 
-        // The cumulative baseline must advance only when its delta is persisted.
         try Task.checkCancellation()
         // Main-actor validation + commit has no suspension: edits/deletion cannot race the write.
         guard scheduler.hasInterestedSubscribers(accountID: account.id),
@@ -285,24 +268,27 @@ public final class RefreshCoordinator {
               current == account else { throw CancellationError() }
         try repository.commitRefresh(snapshot, dailyUsage: dailyRecord)
 
-        // Initial setup and explicit backfills own historical ranges. Regular
-        // refreshes persist only today's data to avoid repeated history traffic.
+        // Re-query the closed day once to cover attempts after yesterday's last poll.
+        if closeYesterday { enqueueHistory(accountID: account.id, count: 2) }
         return snapshot
     }
 
     /// Coalesce repeated clicks for an account. Results commit once, after all
     /// requested dates finish, and never change the snapshot or today's record.
     public func startHistoryBackfill(accountID: UUID, days: Int) {
+        enqueueHistory(accountID: accountID, count: days == 30 ? 30 : 7)
+    }
+
+    private func enqueueHistory(accountID: UUID, count: Int) {
         guard historyBackfillTasks[accountID] == nil else { return }
-        let count = days == 30 ? 30 : 7
         do {
             guard let account = try repository.account(id: accountID), account.isEnabled else {
                 publishHistory(accountID, HistoryBackfillState(requestedDays: count, phase: .unavailable,
                     message: "账户已停用或已移除，无法回填。")); return
             }
-            guard account.providerKind == .pipio || account.providerKind == .deepseek else {
+            guard account.providerKind != .custom else {
                 publishHistory(accountID, HistoryBackfillState(requestedDays: count, phase: .unavailable,
-                    message: "网关仅能记录 Relay 已观察到的刷新增量，无法恢复未采集的历史。")); return
+                    message: "该供应商不支持历史回填。")); return
             }
             let token = UUID()
             publishHistory(accountID, HistoryBackfillState(requestedDays: count))
@@ -380,7 +366,16 @@ public final class RefreshCoordinator {
                 for record in fetched {
                     let normalizedDay = historyCalendar.startOfDay(for: record.day)
                     guard record.accountID == account.id, normalizedDay >= oldest, normalizedDay < today,
-                          normalizedDay == day, let spend = record.spend, !spend.amount.isNaN, spend.amount >= 0 else { continue }
+                          normalizedDay == day else { continue }
+                    if account.providerKind == .workbuddy2api {
+                        guard let window = record.workBuddy, window.valid, window.from == day,
+                              window.to == historyCalendar.date(byAdding: .day, value: 1, to: day)?.addingTimeInterval(-1)
+                        else { throw ProviderError.incompatibleResponse }
+                        records[record.id] = DailyUsageRecord(accountID: account.id, day: day, spend: nil,
+                            workBuddy: window, updatedAt: clock.now())
+                        continue
+                    }
+                    guard let spend = record.spend, !spend.amount.isNaN, spend.amount >= 0 else { continue }
                     let normalized = DailyUsageRecord(accountID: account.id, day: normalizedDay,
                         spend: spend, modelUsages: record.modelUsages, updatedAt: clock.now())
                     records[normalized.id] = normalized
@@ -391,9 +386,22 @@ public final class RefreshCoordinator {
             }
             try Task.checkCancellation()
             guard let current = try repository.account(id: account.id), current == account, current.isEnabled else { throw CancellationError() }
+            if account.providerKind == .workbuddy2api {
+                guard historyCalendar.isDate(today, inSameDayAs: clock.now()) else { throw CancellationError() }
+                for old in try repository.dailyUsage(accountID: account.id, limit: nil) {
+                    if let new = records[old.id], new.workBuddy?.canReplace(old.workBuddy) != true {
+                        throw ProviderError.incompatibleResponse
+                    }
+                }
+            }
             if !records.isEmpty { try repository.commitDailyUsage(Array(records.values)) }
             state.phase = .completed
-            state.message = "已检查 \(days - 1) 个已完成日期，取得 \(records.count) 天有效金额；缺失日期仍为未知。"
+            if account.providerKind == .workbuddy2api {
+                let measured = records.values.filter { $0.workBuddy?.totals.points != nil }.count
+                state.message = "已检查 \(days - 1) 天，取得 \(records.count) 天用量，\(measured) 天有积分样本。"
+            } else {
+                state.message = "已检查 \(days - 1) 个已完成日期，取得 \(records.count) 天有效金额；缺失日期仍为未知。"
+            }
             publishHistory(account.id, state)
             onHistoryBackfillCommit?(account.id)
         } catch {
@@ -448,9 +456,10 @@ public final class RefreshCoordinator {
                         refreshInterval: try repository.settings().rateRefreshInterval, calendar: calendar, now: clock.now()).rate
                 }
                 try Task.checkCancellation()
-                let endingAt = account.providerKind == .pipio ? calendar.date(byAdding: .day, value: 1, to: day)! : day
+                let closedDay = account.providerKind == .pipio || account.providerKind == .workbuddy2api
+                let endingAt = closedDay ? calendar.date(byAdding: .day, value: 1, to: day)! : day
                 let result = try await adapter.fetchDailyUsage(for: account, credential: credential,
-                    rate: resolvedRate!, endingAt: endingAt, days: account.providerKind == .pipio ? 2 : 1, calendar: calendar)
+                    rate: resolvedRate!, endingAt: endingAt, days: closedDay ? 2 : 1, calendar: calendar)
                 historyRequestGate.release(account.siteOrigin)
                 return result
             } catch {

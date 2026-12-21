@@ -10,7 +10,8 @@ enum SyncMerge {
               remote.settings.schemaVersion == RelaySettings.currentSchemaVersion else {
             throw LocalRepositoryError.unsupportedVersion
         }
-        guard local.hasValidThresholds, remote.hasValidThresholds,
+        guard local.hasValidPanelUsage, remote.hasValidPanelUsage,
+              local.hasValidThresholds, remote.hasValidThresholds,
               RelaySettings.refreshIntervalRange.contains(local.settings.refreshIntervalSeconds),
               RelaySettings.refreshIntervalRange.contains(remote.settings.refreshIntervalSeconds) else {
             throw LocalRepositoryError.corruptData
@@ -73,7 +74,7 @@ enum SyncMerge {
         return result.keys.sorted().compactMap { result[$0] }
     }
 
-    // Existing v1 JSON uses second-precision ISO8601. Compare at that same
+    // Persisted JSON uses second-precision ISO8601. Compare at that same
     // precision so a serialized tombstone cannot lose to an in-memory edit
     // from the same second. Deletion wins that tie, on every device.
     private static func second(_ date: Date) -> Double {

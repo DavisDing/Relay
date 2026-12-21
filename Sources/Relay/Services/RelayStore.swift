@@ -709,20 +709,22 @@ public final class RelayStore: ObservableObject {
             guard let snapshot = detailSnapshots.first(where: { $0.subAccounts?.contains(where: { $0.id == accountID }) == true }),
                   let parent = accounts.first(where: { $0.id == snapshot.accountID.uuidString }),
                   let child = snapshot.subAccounts?.first(where: { $0.id == accountID }) else { return nil }
-            account = makeSubAccountModel(child, parent: parent)
+            account = makeSubAccountModel(child, parent: parent, snapshot: snapshot)
         }
         guard let snapshotID = account.parentAccountID ?? UUID(uuidString: account.id) else { return nil }
         let points = DailyModelUsageService.trendPoints(accountID: snapshotID, provider: account.kind,
-            records: detailHistory[snapshotID] ?? [], currency: account.currency, now: presentationDate, calendar: calendar)
+            records: detailHistory[snapshotID] ?? [], currency: account.currency, now: presentationDate, calendar: calendar,
+            uid: account.externalID, realm: account.panelInfo?.realm)
         let snapshot = detailSnapshots.first(where: { $0.accountID == snapshotID })
-        let models = snapshot?.modelUsages.map { ModelUsageItem.items(from: $0, currency: account.currency) }
+        let models = account.kind == .workbuddy2api
+            ? DailyModelUsageService.panelModels(DailyModelUsageService.panelWindow(accountID: snapshotID,
+                day: presentationDate, records: detailHistory[snapshotID] ?? [], calendar: calendar))
+            : snapshot?.modelUsages.map { ModelUsageItem.items(from: $0, currency: account.currency) }
         return AccountDetailData(
             account: account,
             spendPoints: points,
             modelUsages: models ?? [],
-            deepSeekUsageReport: deepSeekUsageReport(for: snapshotID),
-            cumulativeModelUsages: account.kind == .workbuddy2api ? models : nil,
-            modelStatsSince: account.kind == .workbuddy2api && models != nil ? snapshot?.workBuddyStats?.since : nil
+            deepSeekUsageReport: deepSeekUsageReport(for: snapshotID)
         )
     }
 
@@ -798,30 +800,35 @@ public final class RelayStore: ObservableObject {
             guard let id = UUID(uuidString: parent.id),
                   let snapshot = snapshots.first(where: { $0.accountID == id }) else { return [] }
             return (snapshot.subAccounts ?? []).map { child in
-                makeSubAccountModel(child, parent: parent)
+                makeSubAccountModel(child, parent: parent, snapshot: snapshot)
             }
         }
     }
 
-    private func makeSubAccountModel(_ child: ProviderSubAccountSnapshot, parent: AccountModel) -> AccountModel {
+    private func makeSubAccountModel(_ child: ProviderSubAccountSnapshot, parent: AccountModel, snapshot: ProviderSnapshot) -> AccountModel {
         let status: AccountStatus
         if case .error(let message) = parent.status { status = .error("网关同步失败：" + message) }
         else if !parent.isEnabled { status = .warning("网关已停用") }
-        else if child.manualDisabled { status = .warning("手动停用") }
-        else if child.disabled { status = .warning("系统停用") }
+        else if child.panelInfo?.authState == "restricted" { status = .error("账号受限") }
+        else if child.panelInfo?.authState == "reauth" { status = .error("需要重新登录") }
+        else if child.disabled || child.panelInfo?.authState == "disabled" { status = .warning("已停用") }
+        else if child.paused { status = .warning("暂停选号") }
+        else if child.panelInfo?.capped == true { status = .warning("已达日限额") }
+        else if child.panelInfo?.reserveBlocked == true { status = .warning("已达保留积分") }
         else if child.cooling { status = .warning("冷却中") }
         else if let failures = child.consecutiveFailures, failures > 0 { status = .error("连续失败 \(failures) 次") }
-        else if let message = child.statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-            status = .warning(message)
-        }
+        else if child.panelInfo?.authState == "session_dead" { status = .warning("会话异常") }
+        else if child.panelInfo?.authState == "renew_dead" { status = .warning("续期失效") }
+        else if child.panelInfo?.authState != "ok" { status = .warning("认证状态未知") }
         else { status = parent.status }
+        let consumed = currentPanelPoints(snapshot, uid: child.externalID, realm: child.panelInfo?.realm)
         return AccountModel(
             id: child.id, name: child.displayName, kind: .workbuddy2api,
             baseURL: parent.baseURL, balance: nil, currency: .cny,
             status: status, lastUpdated: child.fetchedAt, isEnabled: parent.isEnabled,
-            availablePoints: child.availablePoints, parentAccountID: child.parentAccountID,
+            availablePoints: child.availablePoints, consumedPointsToday: consumed, parentAccountID: child.parentAccountID,
             externalID: child.externalID, disabled: child.disabled,
-            manualDisabled: child.manualDisabled, cooling: child.cooling,
+            panelInfo: child.panelInfo, paused: child.paused, cooling: child.cooling,
             consecutiveFailures: child.consecutiveFailures
         )
     }
@@ -837,7 +844,17 @@ public final class RelayStore: ObservableObject {
         }
     }
 
-    public func creditTotal(for kind: ProviderKind = .workbuddy2api, accountIDs: Set<UUID>? = nil) -> CreditDashboardTotal {
+    private func currentPanelPoints(_ snapshot: ProviderSnapshot, at date: Date? = nil, uid: String? = nil, realm: String? = nil) -> Decimal? {
+        let now = date ?? presentationDate
+        guard snapshot.isCurrent(at: now, maximumAge: maximumSnapshotAge),
+              accountErrors[snapshot.accountID.uuidString] == nil,
+              let window = snapshot.workBuddy?.today, !window.partial,
+              window.from == calendar.startOfDay(for: now),
+              let usage = window.metrics(uid: uid, realm: realm), usage.complete else { return nil }
+        return usage.points
+    }
+
+    public func creditTotal(for kind: ProviderKind = .workbuddy2api, accountIDs: Set<UUID>? = nil, consumed: Bool = false) -> CreditDashboardTotal {
         let gateways = accounts.filter {
             $0.kind == kind && $0.isEnabled && !$0.isHidden &&
             (accountIDs == nil || UUID(uuidString: $0.id).map { accountIDs!.contains($0) } == true)
@@ -845,17 +862,23 @@ public final class RelayStore: ObservableObject {
         guard !gateways.isEmpty else { return CreditDashboardTotal(value: nil, isComplete: true) }
         var excluded = Set<UUID>()
         var total = Decimal.zero
-        for gateway in gateways {
-            guard let id = UUID(uuidString: gateway.id) else { continue }
-            guard accountErrors[gateway.id] == nil,
-                  let snapshot = snapshots.first(where: { $0.accountID == id }),
-                  let children = snapshot.subAccounts,
-                  !children.isEmpty,
-                  children.allSatisfy({ $0.availablePoints != nil }) else {
-                excluded.insert(id)
+        // A panel key addresses the whole pool. Duplicate configurations of
+        // the same origin must not multiply either its credits or its usage.
+        for group in Dictionary(grouping: gateways, by: SiteAccountGroup.identity).values {
+            let ids = Set(group.compactMap { UUID(uuidString: $0.id) })
+            let candidates = snapshots.filter { ids.contains($0.accountID) }
+            guard candidates.count == ids.count,
+                  let latest = candidates.max(by: { $0.fetchedAt < $1.fetchedAt }),
+                  latest.isCurrent(at: presentationDate, maximumAge: maximumSnapshotAge),
+                  accountErrors[latest.accountID.uuidString] == nil,
+                  let value = consumed ? currentPanelPoints(latest) : latest.creditMetrics?.available,
+                  candidates.filter({ $0.fetchedAt == latest.fetchedAt }).allSatisfy({
+                      (consumed ? currentPanelPoints($0) : $0.creditMetrics?.available) == value
+                  }) else {
+                excluded.formUnion(ids)
                 continue
             }
-            total += children.compactMap(\.availablePoints).reduce(Decimal.zero, +)
+            total += value
         }
         return CreditDashboardTotal(value: excluded.isEmpty ? total : nil,
                                     isComplete: excluded.isEmpty, excludedAccountIDs: excluded)
@@ -1246,7 +1269,9 @@ public final class RelayStore: ObservableObject {
             manualUSDToCNY: configuration.manualUSDToCNY,
             quotaPerUnit: snapshot?.rate.quotaPerUnit,
             siteUSDToCNY: snapshot?.rate.nativeCurrency == .usd ? snapshot?.rate.conversionToCNY : nil,
-            siteRateIsExpired: snapshot?.rate.isExpired(at: now) ?? false
+            siteRateIsExpired: snapshot?.rate.isExpired(at: now) ?? false,
+            availablePoints: snapshot?.creditMetrics?.available,
+            consumedPointsToday: snapshot.flatMap { currentPanelPoints($0, at: now) }
         )
     }
 

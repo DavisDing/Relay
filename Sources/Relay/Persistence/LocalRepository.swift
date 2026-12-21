@@ -37,7 +37,7 @@ extension LocalRepository {
             try upsertAccount(edited)
             return
         }
-        // A gateway move must drop its old process baseline and history in the same commit.
+        // A gateway move must drop its previous snapshot and history in the same commit.
         let current = try syncData()
         let candidate = RelaySyncData(accounts: current.accounts.map { $0.id == edited.id ? edited : $0 },
             snapshots: current.snapshots.filter { $0.accountID != edited.id },
@@ -119,7 +119,7 @@ public enum LocalRepositoryError: LocalizedError, Equatable, Sendable {
 @MainActor
 public final class FileLocalRepository: LocalRepository {
     private struct State: Codable {
-        static let currentSchemaVersion = 2
+        static let currentSchemaVersion = 3
         let schemaVersion: Int
         var accounts: [AccountConfiguration]
         var snapshots: [ProviderSnapshot]
@@ -160,6 +160,9 @@ public final class FileLocalRepository: LocalRepository {
             accounts = try c.decode([AccountConfiguration].self, forKey: .accounts)
             snapshots = try c.decode([ProviderSnapshot].self, forKey: .snapshots)
             dailyUsage = try c.decode([DailyUsageRecord].self, forKey: .dailyUsage)
+            guard RelaySyncData.validPanelUsage(accounts: accounts, snapshots: snapshots, records: dailyUsage) else {
+                throw LocalRepositoryError.corruptData
+            }
             settingsUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .settingsUpdatedAt)
             cleanupReferences = try c.decodeIfPresent(Set<String>.self, forKey: .cleanupReferences)
             deletedAccountIDs = try c.decode([UUID: Date].self, forKey: .deletedAccountIDs)
@@ -413,6 +416,7 @@ public final class FileLocalRepository: LocalRepository {
         guard merged.schemaVersion == RelaySyncData.currentSchemaVersion,
               merged.settings.schemaVersion == RelaySettings.currentSchemaVersion else { throw LocalRepositoryError.unsupportedVersion }
         var candidate = state
+        guard merged.hasValidPanelUsage else { throw LocalRepositoryError.corruptData }
         candidate.accounts = merged.accounts
         candidate.snapshots = merged.snapshots
         candidate.dailyUsage = merged.dailyUsage
@@ -560,6 +564,7 @@ public final class InMemoryLocalRepository: LocalRepository {
         guard try syncData().hasSameContent(as: expected) else { return false }
         guard data.schemaVersion == RelaySyncData.currentSchemaVersion,
               data.settings.schemaVersion == RelaySettings.currentSchemaVersion else { throw LocalRepositoryError.unsupportedVersion }
+        guard data.hasValidPanelUsage else { throw LocalRepositoryError.corruptData }
         accounts = Dictionary(uniqueKeysWithValues: data.accounts.map { ($0.id, $0) })
         snapshots = Dictionary(uniqueKeysWithValues: data.snapshots.map { ($0.accountID, $0) })
         usage = Dictionary(uniqueKeysWithValues: data.dailyUsage.map { ($0.id, $0) })

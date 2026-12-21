@@ -279,6 +279,11 @@ public struct MainPopoverView: View {
                 .accessibilityHint(site.accounts.count == 1 ? "打开账户详情" : "展开或收起此站点的账户")
             }
             .contextMenu {
+                if site.kind == .workbuddy2api, site.accounts.count > 1 {
+                    ForEach(site.parents) { parent in
+                        Button("查看网关详情 · " + parent.name) { onPresentDetail(parent) }
+                    }
+                }
                 if site.accounts.count == 1, let account = site.matchingAccounts.first { accountActions(account) }
             }
             if expanded {
@@ -316,9 +321,15 @@ public struct MainPopoverView: View {
     }
 
     private func siteConsumption(_ site: SiteAccountGroup) -> String {
-        guard site.kind != .workbuddy2api else { return "消耗未提供" }
+        if site.kind == .workbuddy2api {
+            return creditConsumption(store.creditTotal(accountIDs: site.enabledParentIDs, consumed: true).value)
+        }
         let total = store.todaySpendTotal(forAccountIDs: site.enabledParentIDs)
         return "今日消耗 " + money(total.isComplete ? total.value?.amount : nil, currency: store.settings.baseCurrency)
+    }
+
+    private func creditConsumption(_ points: Decimal?) -> String {
+        "今日消耗 " + amount(points.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
     }
 
     private func accountValue(_ account: AccountModel, compact: Bool = true) -> String {
@@ -338,7 +349,7 @@ public struct MainPopoverView: View {
     }
 
     private func accountRow(_ account: AccountModel) -> some View {
-        let consumption = account.kind == .workbuddy2api ? "消耗未提供"
+        let consumption = account.kind == .workbuddy2api ? creditConsumption(account.consumedPointsToday)
             : "今日消耗 " + money(account.todaySpend, currency: account.currency)
         let health = healthPresentation(account)
         let fullValue = accountValue(account, compact: false)
@@ -386,6 +397,7 @@ public struct MainPopoverView: View {
     @ViewBuilder private func accountActions(_ account: AccountModel) -> some View {
         Button("查看详情") { onPresentDetail(account) }
         if let parentID = account.parentAccountID, let parent = store.accounts.first(where: { UUID(uuidString: $0.id) == parentID }) {
+            Button("查看网关详情") { onPresentDetail(parent) }
             Button("编辑所属网关") { onPresentEdit(parent) }
         } else { Button("编辑账户") { onPresentEdit(account) } }
         if let config = AccountOrganizationService.configuration(for: account, in: store.accountConfigurations) {

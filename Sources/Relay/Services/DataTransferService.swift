@@ -74,6 +74,7 @@ public enum DataTransferService {
         formatter.timeZone = calendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         let rows = data.dailyUsage.filter { record in
+            guard accounts[record.accountID]?.providerKind != .workbuddy2api else { return false }
             let day = calendar.startOfDay(for: record.day)
             return day >= first && day <= last && accounts[record.accountID] != nil && (accountIDs?.contains(record.accountID) ?? true)
         }.sorted {
@@ -170,6 +171,7 @@ public enum DataTransferService {
 
     private static func validateBackup(_ data: RelaySyncData) throws {
         guard data.schemaVersion == RelaySyncData.currentSchemaVersion else { throw DataTransferError.unsupportedVersion }
+        guard data.hasValidPanelUsage else { throw DataTransferError.invalidUsage }
         try validateAccounts(data.accounts)
         try validateSettings(data.settings)
         let ids = Set(data.accounts.map(\.id))

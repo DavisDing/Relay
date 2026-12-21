@@ -383,7 +383,7 @@ public struct SyncConflictService: SyncConflictHandling, Sendable {
         guard selected.schemaVersion == RelaySyncData.currentSchemaVersion,
               selected.settings.schemaVersion == RelaySettings.currentSchemaVersion,
               RelaySettings.refreshIntervalRange.contains(selected.settings.refreshIntervalSeconds),
-              selected.hasValidThresholds,
+              selected.hasValidPanelUsage, selected.hasValidThresholds,
               ids.count == selected.accounts.count,
               Set(selected.snapshots.map(\.accountID)).count == selected.snapshots.count,
               Set(selected.dailyUsage.map(\.id)).count == selected.dailyUsage.count,

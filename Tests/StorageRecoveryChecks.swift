@@ -46,11 +46,11 @@ enum StorageRecoveryChecks {
         store.retryOpeningStorage()
         try check(!store.storageAvailability.isAvailable && (try Data(contentsOf: url)) == original, "Failed retry preserves original bytes and failure state")
 
-        try Data("{\"schemaVersion\":3}".utf8).write(to: url)
+        try Data("{\"schemaVersion\":2}".utf8).write(to: url)
         let unsupportedBytes = try Data(contentsOf: url)
         store.retryOpeningStorage()
         try check(store.storageAvailability == .unavailable(.unsupportedVersion), "Unknown versions are not corruption")
-        try check(try Data(contentsOf: url) == unsupportedBytes, "Future schema is never rewritten")
+        try check(try Data(contentsOf: url) == unsupportedBytes, "Previous schema is never rewritten")
 
         // A directory at the expected file path must be an unreadable file,
         // including when fileExists alone would misleadingly suggest a valid path.

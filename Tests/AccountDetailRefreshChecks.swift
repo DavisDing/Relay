@@ -1,5 +1,14 @@
 import Foundation
 
+func panelFixture(at now: Date, credit: Decimal, uid: String = "uid-1") -> WorkBuddyReport {
+    let metrics = WorkBuddyMetrics(requests: 10, totalTokens: 600, credits: credit, creditSamples: 10, creditTokens: 500)
+    let child = WorkBuddyMetrics(requests: 4, totalTokens: 200, credits: credit / 2, creditSamples: 4, creditTokens: 200)
+    let window = WorkBuddyWindow(from: Calendar.current.startOfDay(for: now), to: now, totals: metrics,
+        accounts: [.init(key: uid, realm: nil, metrics: child)],
+        models: [.init(key: "gateway-model", realm: nil, metrics: metrics)])
+    return WorkBuddyReport(today: window)
+}
+
 private struct DetailRefreshFailure: Error { let message: String }
 
 /// Synthetic provider responses; no real credentials or network requests.
@@ -159,19 +168,14 @@ enum AccountDetailRefreshChecks {
         try await credentials.save(ProviderCredential(secret: "fixture-only"), reference: parent.credentialReference)
         let now = Date()
         let oldChild = ProviderSubAccountSnapshot(parentAccountID: parent.id, externalID: "uid-1", displayName: "Old child",
-                                                  availablePoints: 100, statusMessage: "上游返回失败", fetchedAt: now.addingTimeInterval(-120))
+                                                  availablePoints: 100, consecutiveFailures: 1, fetchedAt: now.addingTimeInterval(-120))
         let newChild = ProviderSubAccountSnapshot(parentAccountID: parent.id, externalID: "uid-1", displayName: "New child",
-                                                  availablePoints: 125, disabled: true, manualDisabled: true, cooling: true,
-                                                  statusMessage: "上游返回失败", fetchedAt: now)
+                                                  availablePoints: 125, paused: true, cooling: true, fetchedAt: now)
         let rate = AccountRate(accountID: parent.id, source: .providerNativeCurrency, nativeCurrency: .cny)
         func snapshot(_ children: [ProviderSubAccountSnapshot], credit: Decimal) -> ProviderSnapshot {
             ProviderSnapshot(accountID: parent.id, balance: nil, todaySpend: nil, monthSpend: nil, requestCount: nil,
-                             modelUsages: [ModelUsageSummary(modelName: "gateway-model", tokenCount: 600, requestCount: nil,
-                                                             spend: MoneyValue(amount: credit, currency: .cny))],
                              capabilities: [.creditBalance, .modelUsage], freshness: .fresh, fetchedAt: now, rate: rate,
-                             subAccounts: children,
-                             workBuddyStats: WorkBuddyStatsSnapshot(since: now.addingTimeInterval(-3600),
-                                                                   total: WorkBuddyStatsCounter(credit: credit)))
+                             subAccounts: children, workBuddy: panelFixture(at: now, credit: credit))
         }
         try repository.upsertSnapshot(snapshot([oldChild], credit: 1))
         let adapter = DetailRefreshAdapter(kind: .workbuddy2api, responses: [.success(snapshot([newChild], credit: 3)),
@@ -180,29 +184,28 @@ enum AccountDetailRefreshChecks {
         let store = RelayStore(repository: repository, credentialStore: credentials,
                                adapters: ProviderAdapterRegistry(adapters: [adapter]), automaticallyRefresh: false)
         try check(try requireDetail(store, oldChild.id).account.availablePoints == 100, "Opening gateway child")
-        guard case .warning("上游返回失败") = try requireDetail(store, oldChild.id).account.status else {
+        guard case .error("连续失败 1 次") = try requireDetail(store, oldChild.id).account.status else {
             throw DetailRefreshFailure(message: "provider failure reason reaches child account status")
         }
         try check(store.hasAnyWarning, "dashboard health includes unhealthy gateway child")
         await store.refreshAll()
         let updated = try requireDetail(store, oldChild.id)
         try check(updated.account.availablePoints == 125 && updated.account.name == "New child", "Resolve child by non-UUID ID")
-        try check(updated.account.disabled && updated.account.manualDisabled && updated.account.cooling && updated.account.lastUpdated == now,
+        try check(!updated.account.disabled && updated.account.paused && updated.account.cooling && updated.account.lastUpdated == now,
                   "Refresh gateway status and timestamp")
-        guard case .warning("手动停用") = updated.account.status else {
-            throw DetailRefreshFailure(message: "explicit disabled state keeps precedence over provider reason")
+        guard case .warning("暂停选号") = updated.account.status else {
+            throw DetailRefreshFailure(message: "pause takes precedence over cooling")
         }
-        try check(updated.modelUsages.first?.cost == 3 && updated.spendPoints.last?.amount == 2, "Gateway models and history come from parent")
         let parentDetail = try requireDetail(store, parent.id.uuidString)
-        try check(updated.cumulativeModelUsages?.first?.cost == 3
-                  && parentDetail.cumulativeModelUsages?.first?.cost == 3
-                  && updated.modelStatsSince == now.addingTimeInterval(-3600),
-                  "Parent and child share explicitly cumulative gateway models and epoch")
+        try check(updated.modelUsages.first?.cost == 3 && parentDetail.modelUsages.first?.cost == 3,
+                  "Child and parent share selected day gateway models")
+        try check(updated.spendPoints.last?.amount == Decimal(string: "1.5") && parentDetail.spendPoints.last?.amount == 3,
+                  "Child usage uses its UID, not the parent total")
         await store.refreshAll()
         let failed = try requireDetail(store, oldChild.id)
         try check(failed.account.availablePoints == 125, "Gateway failure retains credits")
-        try check(failed.cumulativeModelUsages?.first?.cost == 3 && failed.modelStatsSince == updated.modelStatsSince,
-                  "Failed refresh retains complete cumulative model projection")
+        try check(failed.modelUsages.first?.cost == 3,
+                  "Failed refresh retains complete daily model projection")
         guard case .error = failed.account.status else { throw DetailRefreshFailure(message: "Gateway error reaches child detail") }
         store.setHidden(accountID: parent.id, hidden: true)
         try check(store.dashboardAccounts.isEmpty, "Hidden gateway stays excluded from home")
@@ -214,7 +217,6 @@ enum AccountDetailRefreshChecks {
         let disabled = try requireDetail(store, oldChild.id)
         try check(!disabled.account.isEnabled && disabled.account.availablePoints == 125 && disabled.modelUsages.first?.cost == 4,
                   "Disabled gateway retains full cached child detail")
-        try check(disabled.cumulativeModelUsages?.first?.cost == 4, "Disabled gateway cumulative models use full detail cache")
         guard case .warning("网关已停用") = disabled.account.status else {
             throw DetailRefreshFailure(message: "Disabled gateway status reaches child")
         }
@@ -226,44 +228,28 @@ enum AccountDetailRefreshChecks {
     }
 
     @MainActor private static func gatewayModelCoverage() throws {
-        let repository = InMemoryLocalRepository()
         let first = AccountConfiguration(displayName: "Unavailable models", providerKind: .workbuddy2api,
                                          siteOrigin: URL(string: "https://first.invalid")!)
         let second = AccountConfiguration(displayName: "Empty models", providerKind: .workbuddy2api,
                                           siteOrigin: URL(string: "https://second.invalid")!)
         let now = Date()
-        func snapshot(_ account: AccountConfiguration, models: [ModelUsageSummary]?, since: Date) -> ProviderSnapshot {
-            ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil, requestCount: nil,
-                modelUsages: models, capabilities: [], freshness: .fresh, fetchedAt: now,
-                rate: AccountRate(accountID: account.id, source: .providerNativeCurrency, nativeCurrency: .cny),
-                workBuddyStats: WorkBuddyStatsSnapshot(since: since, total: WorkBuddyStatsCounter(credit: 10)))
+        let today = Calendar.current.startOfDay(for: now)
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+        var empty = WorkBuddyWindow(from: today, to: now, totals: WorkBuddyMetrics(requests: 0))
+        empty.models = []
+        let previous = panelFixture(at: yesterday, credit: 0).today!
+        let records = [
+            DailyUsageRecord(accountID: first.id, day: yesterday, spend: nil, workBuddy: previous),
+            DailyUsageRecord(accountID: second.id, day: today, spend: nil, workBuddy: empty)
+        ]
+        func items(_ id: UUID, _ date: Date) -> [ModelUsageItem]? {
+            DailyModelUsageService.panelModels(DailyModelUsageService.panelWindow(accountID: id, day: date, records: records))
         }
-        for account in [first, second] { try repository.upsertAccount(account) }
-        try repository.upsertSnapshot(snapshot(first, models: nil, since: now.addingTimeInterval(-3600)))
-        try repository.upsertSnapshot(snapshot(second, models: [], since: now))
-        let store = RelayStore(repository: repository, credentialStore: InMemoryCredentialStore(),
-                               adapters: ProviderAdapterRegistry(adapters: []), automaticallyRefresh: false)
-        let unavailable = try requireDetail(store, first.id.uuidString)
-        let empty = try requireDetail(store, second.id.uuidString)
-        try check(unavailable.cumulativeModelUsages == nil && unavailable.modelStatsSince == nil,
-                  "Retained stats baseline does not manufacture model coverage or a current epoch")
-        try check(empty.cumulativeModelUsages?.isEmpty == true && empty.modelStatsSince == now,
-                  "Known empty gateway models are distinct from unavailable models")
-        let zero = ModelUsageSummary(modelName: "new-process", tokenCount: 0, requestCount: nil,
-                                     spend: MoneyValue(amount: 0, currency: .cny))
-        try repository.upsertSnapshot(snapshot(first, models: [zero], since: now))
-        store.updateTemporalPresentation(at: now)
-        let restarted = try requireDetail(store, first.id.uuidString)
-        try check(restarted.cumulativeModelUsages?.first?.modelName == "new-process"
-                  && restarted.cumulativeModelUsages?.first?.cost == 0 && restarted.modelStatsSince == now,
-                  "New process replaces cumulative models and preserves real zero points")
-        let analysis = ModelAnalysisService.analyze(restarted.cumulativeModelUsages ?? [])
-        try check(analysis.rows.first?.costPerMillionTokens == nil, "Zero tokens do not produce a unit cost")
-        try check(try requireDetail(store, second.id.uuidString).cumulativeModelUsages?.isEmpty == true,
-                  "Gateway epochs and model lists stay isolated")
-        try check(DailyModelUsageService.models(accountID: first.id, provider: .workbuddy2api, day: now,
-                      records: []) == nil,
-                  "Cumulative models never become daily model details")
+        try check(items(first.id, today) == nil && items(second.id, today)?.isEmpty == true,
+                  "Missing and known-empty gateway days remain distinct")
+        try check(items(first.id, yesterday)?.first?.cost == 0 && items(second.id, yesterday) == nil,
+                  "Real zero and date selection remain isolated by gateway")
+        try check(previous.metrics(uid: "not-in-panel") == nil, "Missing UID cannot inherit totals")
     }
 
     @MainActor private static func repositoryReadFailures() throws {

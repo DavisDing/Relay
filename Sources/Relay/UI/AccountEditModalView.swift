@@ -136,7 +136,7 @@ public struct AccountEditModalView: View {
                                                  groupName: $groupName, isPinned: $isPinned, provider: account.kind)
                     }
 
-                    if hasPreferencesConfiguration && account.kind != .workbuddy2api {
+                    if hasPreferencesConfiguration {
                         Divider()
                         historyBackfillControls
                     }
@@ -193,7 +193,8 @@ public struct AccountEditModalView: View {
     }
 
     private var hasUnsavedHistoryConfiguration: Bool {
-        !replacementSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (account.kind == .workbuddy2api && gatewayURL != account.baseURL)
+            || !replacementSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !replacementUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !replacementDeepSeekUserToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || clearDeepSeekUserToken
@@ -207,7 +208,7 @@ public struct AccountEditModalView: View {
                 Button("回填近 30 日") { onHistoryBackfill(30) }
             }.buttonStyle(RelayCapsuleButtonStyle(.secondary))
                 .disabled(!account.isEnabled || historyBackfillState?.isActive == true || hasUnsavedHistoryConfiguration)
-            Text(hasUnsavedHistoryConfiguration ? "请先保存凭据变更，再打开编辑账户进行回填。" : account.isEnabled
+            Text(hasUnsavedHistoryConfiguration ? "请先保存地址或凭据变更，再打开编辑账户进行回填。" : account.isEnabled
                 ? "仅补齐今天以前的记录；使用已保存的凭据，今天由正常刷新更新。"
                 : "账户已停用，启用后可回填历史。")
                 .font(.caption2).foregroundStyle(.secondary)

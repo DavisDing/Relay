@@ -1,15 +1,11 @@
 import Foundation
 
-/// Uses the gateway's documented /healthz, /status and /v1/stats contracts.
-/// /v1/stats is process-lifetime data; RefreshCoordinator converts its monotonic
-/// counter into a locally persisted, de-duplicated daily history.
+/// Read-only subset of workbuddy2api-panel. Never fetch request logs or account exports.
 public struct WorkBuddy2APIAdapter: ProviderAdapter {
     public let kind: ProviderKind = .workbuddy2api
     private let client: any HTTPClient
 
-    public init(client: any HTTPClient = URLSessionHTTPClient()) {
-        self.client = client
-    }
+    public init(client: any HTTPClient = URLSessionHTTPClient()) { self.client = client }
 
     public func fetchAccountRate(for account: AccountConfiguration, credential: ProviderCredential) async throws -> AccountRate {
         try checkCredential(credential)
@@ -20,105 +16,73 @@ public struct WorkBuddy2APIAdapter: ProviderAdapter {
 
     public func validateAccount(_ account: AccountConfiguration, credential: ProviderCredential) async throws {
         let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
-        // /healthz is 503 when the pool has no healthy accounts. Still validate
-        // the service marker and continue to /status so zero-account gateways can
-        // be saved and inspected in settings.
-        var request = URLRequest(url: origin.appendingPathComponent("healthz"))
-        request.timeoutInterval = 20
+        var request = URLRequest(url: origin.appendingPathComponent("healthz"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         let (data, response) = try await client.data(for: request)
-        guard (200..<300).contains(response.statusCode) || response.statusCode == 503 else {
+        if ![200, 503].contains(response.statusCode) {
             try HTTPResponseValidator.validate(response)
-            throw ProviderError.incompatibleResponse
+            throw ProviderError.wrongService
         }
         guard let health = try? JSONDecoder().decode(Health.self, from: data),
               health.service == "workbuddy2api" else { throw ProviderError.wrongService }
-        _ = try await status(account: account, credential: credential)
+        _ = try await status(account, credential, at: Date())
     }
 
-    public func fetchSnapshot(
-        for account: AccountConfiguration, credential: ProviderCredential,
-        rate: AccountRate, now: Date, calendar: Calendar
-    ) async throws -> ProviderSnapshot {
-        let result = try await status(account: account, credential: credential)
-        // Usage statistics are optional. A failed /v1/stats request must not
-        // discard the newer credits already returned by /status.
-        let statsResult = try? await stats(account: account, credential: credential)
-        var seen = Set<String>()
-        let children = try result.accounts.map { item -> ProviderSubAccountSnapshot in
-            guard !item.uid.isEmpty, seen.insert(item.uid).inserted else { throw ProviderError.incompatibleResponse }
-            let name = item.nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let reason = item.manualDisabled ? item.manualReason : (item.disabled ? item.disabledReason : item.reason)
-            return ProviderSubAccountSnapshot(
-                parentAccountID: account.id, externalID: item.uid,
-                displayName: name?.isEmpty == false ? name! : item.uid,
-                availablePoints: item.credits.map { Decimal($0) },
-                disabled: item.disabled, manualDisabled: item.manualDisabled,
-                cooling: item.cooling, statusMessage: reason,
-                consecutiveFailures: item.consecutiveFails,
-                fetchedAt: now
-            )
+    public func fetchSnapshot(for account: AccountConfiguration, credential: ProviderCredential,
+                              rate: AccountRate, now: Date, calendar: Calendar) async throws -> ProviderSnapshot {
+        let (children, available) = try await status(account, credential, at: now)
+        let start = calendar.startOfDay(for: now)
+        var report = WorkBuddyReport()
+        do {
+            report.today = try await usage(account, credential, from: start, to: now)
+            if let month = calendar.dateInterval(of: .month, for: now)?.start {
+                var monthly = month == start ? report.today : try await usage(account, credential, from: month, to: now)
+                monthly?.models = nil
+                report.month = monthly
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            switch error as? ProviderError {
+            case .unauthorized, .forbidden: report.issue = .denied
+            case .server(404), .server(501): report.issue = .unsupported
+            case .rateLimited(let delay):
+                report.issue = .limited
+                report.retryAfter = delay
+            case .incompatibleResponse: report.issue = .invalid
+            default: report.issue = .unavailable
+            }
         }
-        let values = children.compactMap(\.availablePoints)
-        let total = !children.isEmpty && values.count == children.count ? values.reduce(Decimal.zero, +) : nil
-        var capabilities: ProviderCapabilities = total == nil ? [] : [.creditBalance]
-        if statsResult != nil {
-            capabilities.insert(.requestCount)
-            capabilities.insert(.modelUsage)
-        }
-        return ProviderSnapshot(
-            accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
-            requestCount: statsResult?.snapshot.total.requests,
-            modelUsages: statsResult?.modelUsages,
-            capabilities: capabilities,
-            freshness: values.count == children.count ? .fresh : .partial,
-            fetchedAt: now, rate: rate,
-            creditMetrics: CreditMetrics(available: total), subAccounts: children,
-            workBuddyStats: statsResult?.snapshot
-        )
+        try Task.checkCancellation()
+        var capabilities: ProviderCapabilities = available == nil ? [] : [.creditBalance]
+        if report.today != nil { capabilities.formUnion([.requestCount, .todayUsage]) }
+        if report.today?.models != nil { capabilities.insert(.modelUsage) }
+        if report.month != nil { capabilities.insert(.monthlyUsage) }
+        let partial = (!children.isEmpty && available == nil) || report.message != nil
+        return ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
+            requestCount: report.today?.totals.requests, capabilities: capabilities,
+            freshness: partial ? .partial : .fresh, fetchedAt: now, rate: rate,
+            creditMetrics: CreditMetrics(available: available, consumedToday: report.today?.totals.points),
+            subAccounts: children, workBuddy: report)
     }
 
-    private func status(account: AccountConfiguration, credential: ProviderCredential) async throws -> Status {
-        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
-        let request = try freshRequest(url: origin.appendingPathComponent("status"), credential: credential)
-        let (data, response) = try await client.data(for: request)
-        try HTTPResponseValidator.validate(response)
-        guard let result = try? JSONDecoder().decode(Status.self, from: data),
-              !result.accounts.contains(where: { $0.uid.isEmpty }) else { throw ProviderError.incompatibleResponse }
-        return result
-    }
-
-    private func stats(account: AccountConfiguration, credential: ProviderCredential) async throws -> StatsResult? {
-        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
-        let request = try freshRequest(url: origin.appendingPathComponent("v1").appendingPathComponent("stats"), credential: credential)
-        let (data, response) = try await client.data(for: request)
-        // Older gateways may not expose metrics. Keep the status snapshot usable
-        // without destroying the previous persisted stats baseline.
-        if response.statusCode == 404 || response.statusCode == 501 { return nil }
-        try HTTPResponseValidator.validate(response)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let payload = try decoder.decode(Stats.self, from: data)
-        let total = payload.total
-        let statsSnapshot = WorkBuddyStatsSnapshot(
-            since: payload.since,
-            total: WorkBuddyStatsCounter(
-                requests: total.requests, success: total.success, failed: total.failed,
-                streaming: total.streaming, promptTokens: total.promptTokens,
-                completionTokens: total.completionTokens, totalTokens: total.totalTokens,
-                cacheHitTokens: total.cacheHitTokens, cacheMissTokens: total.cacheMissTokens,
-                cacheWriteTokens: total.cacheWriteTokens, credit: total.credit
-            )
-        )
-        let modelUsages = payload.models.map { item in
-            ModelUsageSummary(
-                modelName: item.model,
-                tokenCount: item.totalTokens,
-                requestCount: item.requests,
-                cacheHitRate: item.cacheHitRate,
-                spend: MoneyValue(amount: item.credit, currency: .cny)
-            )
+    /// The requested period includes its ending day. Normal refresh owns that day.
+    public func fetchDailyUsage(for account: AccountConfiguration, credential: ProviderCredential,
+                                rate: AccountRate, endingAt: Date, days: Int, calendar: Calendar) async throws -> [DailyUsageRecord] {
+        guard days > 1, days <= 30 else { return [] }
+        var end = calendar.startOfDay(for: endingAt)
+        var records: [DailyUsageRecord] = []
+        for _ in 1..<days {
+            try Task.checkCancellation()
+            guard let day = calendar.date(byAdding: .day, value: -1, to: end) else { throw ProviderError.incompatibleResponse }
+            let result = try await usage(account, credential, from: day, to: end.addingTimeInterval(-1))
+            // Empty buckets are not proof that an offline day cost zero.
+            if result.totals.requests > 0 {
+                records.append(DailyUsageRecord(accountID: account.id, day: day, spend: nil, workBuddy: result))
+            }
+            end = day
         }
-        return StatsResult(snapshot: statsSnapshot, modelUsages: modelUsages)
+        return records
     }
 
     private func checkCredential(_ credential: ProviderCredential) throws {
@@ -127,109 +91,154 @@ public struct WorkBuddy2APIAdapter: ProviderAdapter {
         }
     }
 
-    private func authorizedRequest(url: URL, credential: ProviderCredential) throws -> URLRequest {
+    private func read<T: Decodable>(_ type: T.Type, url: URL, credential: ProviderCredential) async throws -> T {
+        try Task.checkCancellation()
         try checkCredential(credential)
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("Bearer \(credential.secret)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        return request
-    }
-
-    private func freshRequest(url: URL, credential: ProviderCredential) throws -> URLRequest {
-        var request = try authorizedRequest(url: url, credential: credential)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("no-cache", forHTTPHeaderField: "Pragma")
-        return request
+        let (data, response) = try await client.data(for: request)
+        try HTTPResponseValidator.validate(response)
+        try Task.checkCancellation()
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        do { return try decoder.decode(type, from: data) }
+        catch { throw ProviderError.incompatibleResponse }
     }
 
-    private struct StatsResult {
-        let snapshot: WorkBuddyStatsSnapshot
-        let modelUsages: [ModelUsageSummary]
-    }
-
-    private struct Stats: Decodable {
-        let since: Date
-        let total: Counter
-        let models: [Model]
-    }
-
-    private struct Counter: Decodable {
-        let requests: Int64
-        let success: Int64
-        let failed: Int64
-        let streaming: Int64
-        let promptTokens: Int64
-        let completionTokens: Int64
-        let totalTokens: Int64
-        let cacheHitTokens: Int64
-        let cacheMissTokens: Int64
-        let cacheWriteTokens: Int64
-        let credit: Decimal
-
-        enum CodingKeys: String, CodingKey {
-            case requests, success, failed, streaming
-            case promptTokens = "prompt_tokens"
-            case completionTokens = "completion_tokens"
-            case totalTokens = "total_tokens"
-            case cacheHitTokens = "cache_hit_tokens"
-            case cacheMissTokens = "cache_miss_tokens"
-            case cacheWriteTokens = "cache_write_tokens"
-            case credit
+    private func status(_ account: AccountConfiguration, _ credential: ProviderCredential,
+                        at now: Date) async throws -> ([ProviderSubAccountSnapshot], Decimal?) {
+        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        let status = try await read(Status.self, url: origin.appendingPathComponent("status"), credential: credential)
+        var seen = Set<String>()
+        let children = try status.accounts.map { entry -> ProviderSubAccountSnapshot in
+            guard !entry.uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  seen.insert(entry.uid).inserted, (entry.consecutiveFails ?? 0) >= 0 else {
+                throw ProviderError.incompatibleResponse
+            }
+            let name = entry.nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let authStates = ["ok", "restricted", "reauth", "disabled", "session_dead", "renew_dead"]
+            let authState = entry.authState.flatMap { authStates.contains($0) ? $0 : nil }
+            let info = WorkBuddyAccountInfo(realm: entry.realm, authState: authState,
+                total: entry.creditsTotal.flatMap { $0 > 0 ? Decimal($0) : nil },
+                expiry: Self.date(entry.creditsEarliestExpiry), expiring: entry.creditsEarliestRemaining.flatMap { $0 >= 0 ? Decimal($0) : nil },
+                accessExpires: Self.date(entry.accessExpires), capped: entry.dailyCreditCapped == true,
+                reserveBlocked: entry.reserveBlocked == true, dailySpent: entry.dailyCreditSpent.flatMap { $0 >= 0 ? $0 : nil },
+                dailyLimit: entry.dailyCreditLimit.flatMap { $0 > 0 ? $0 : nil })
+            return ProviderSubAccountSnapshot(parentAccountID: account.id, externalID: entry.uid,
+                displayName: name?.isEmpty == false ? name! : entry.uid,
+                availablePoints: entry.disabled ? 0 : entry.credits.flatMap { $0 >= 0 ? Decimal($0) : nil },
+                disabled: entry.disabled, paused: entry.paused == true, cooling: entry.cooling,
+                panelInfo: info, consecutiveFailures: entry.consecutiveFails, fetchedAt: now)
         }
+        let values = children.compactMap(\.availablePoints)
+        let sum = values.reduce(Decimal.zero, +)
+        let matches = !children.isEmpty && values.count == children.count && status.credits?.available == sum
+        return (children, matches ? sum : nil)
     }
 
-    private struct Model: Decodable {
-        let model: String
-        let requests: Int64
-        let totalTokens: Int64
-        let cacheHitRate: Decimal?
-        let credit: Decimal
+    private static func date(_ value: String?) -> Date? {
+        guard let value, !value.hasPrefix("0001-") else { return nil }
+        return (try? Date(value, strategy: .iso8601)) ??
+            (try? Date(value, strategy: .iso8601.time(includingFractionalSeconds: true)))
+    }
 
-        enum CodingKeys: String, CodingKey {
-            case model, requests, credit
-            case totalTokens = "total_tokens"
-            case cacheHitRate = "cache_hit_rate"
+    private func usage(_ account: AccountConfiguration, _ credential: ProviderCredential,
+                       from: Date, to: Date) async throws -> WorkBuddyWindow {
+        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        let start = Int64(from.timeIntervalSince1970), end = Int64(to.timeIntervalSince1970)
+        let url = origin.appendingPathComponent("panel/api/usage").appending(queryItems: [
+            URLQueryItem(name: "from", value: String(start)), URLQueryItem(name: "to", value: String(end))
+        ])
+        let result = try await read(Usage.self, url: url, credential: credential)
+        let formatter = ISO8601DateFormatter()
+        guard let lower = formatter.date(from: result.windowFrom), let upper = formatter.date(from: result.windowTo),
+              lower == Date(timeIntervalSince1970: Double(start)), upper == Date(timeIntervalSince1970: Double(end)),
+              lower <= upper, result.totals.valid else { throw ProviderError.incompatibleResponse }
+
+        // Server bucket labels are local times without offsets. Only bucket starts
+        // inside the explicit closed interval contribute. Coarse boundaries can
+        // make a Mac-local day incomplete even with a correct echo.
+        var partial = !Self.aligned(result.windowFrom, day: false)
+        for bucket in result.series ?? [] {
+            let daily = bucket.scope == "day"
+            let length = daily ? 10 : 13
+            guard daily || bucket.scope == "hour", let label = bucket.t, label.count == length,
+                  label >= String(result.windowFrom.prefix(length)),
+                  label <= String(result.windowTo.prefix(length)) else { partial = true; continue }
+            if daily && (!Self.aligned(result.windowFrom, day: true) || !result.windowTo.contains("T23:59:59")) {
+                partial = true
+            }
         }
+        if let since = result.since, !since.isEmpty {
+            let first = String(result.windowFrom.prefix(since.count))
+            if since > first { partial = true }
+        } else if result.totals.requests > 0 { partial = true }
+        func dimension(_ input: [UsageRow]?) -> [WorkBuddyWindow.Row]? {
+            guard let input else {
+                if result.totals.requests > 0 { partial = true }
+                return nil
+            }
+            var seen = Set<String>(), duplicates = Set<String>()
+            var rows: [WorkBuddyWindow.Row] = []
+            var count = Decimal.zero
+            for row in input {
+                guard !row.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      row.metrics.valid else { partial = true; continue }
+                guard seen.insert(row.key).inserted else { duplicates.insert(row.key); partial = true; continue }
+                rows.append(.init(key: row.key, realm: row.realm, metrics: row.metrics))
+                count += Decimal(row.metrics.requests)
+            }
+            if count != Decimal(result.totals.requests) { partial = true }
+            rows.removeAll { duplicates.contains($0.key) }
+            return rows.isEmpty && result.totals.requests > 0 ? nil : rows
+        }
+        let accounts = dimension(result.byAccount)
+        let models = dimension(result.byModel)
+        return WorkBuddyWindow(from: lower, to: upper, totals: result.totals, accounts: accounts,
+            models: models, partial: partial, storageWarning: (result.failedFlushes ?? 0) > 0 || result.lastError?.isEmpty == false)
+    }
+
+    private static func aligned(_ time: String, day: Bool) -> Bool {
+        day ? time.contains("T00:00:00") : time.dropFirst(13).hasPrefix(":00:00")
     }
 
     private struct Health: Decodable { let service: String }
     private struct Status: Decodable {
+        struct Credits: Decodable { let available: Decimal? }
+        let credits: Credits?
         let accounts: [Entry]
     }
     private struct Entry: Decodable {
         let uid: String
-        let nickname: String?
-        let credits: Int64?
-        let disabled: Bool
-        let manualDisabled: Bool
-        let cooling: Bool
-        let disabledReason: String?
-        let manualReason: String?
-        let reason: String?
+        let nickname, realm, authState, creditsEarliestExpiry, accessExpires: String?
+        let credits, creditsTotal, creditsEarliestRemaining: Int64?
+        let disabled, cooling: Bool
+        let paused, dailyCreditCapped, reserveBlocked: Bool?
+        let dailyCreditSpent, dailyCreditLimit: Decimal?
         let consecutiveFails: Int?
-
-        enum CodingKeys: String, CodingKey {
-            case uid, nickname, credits, disabled, cooling, reason
-            case manualDisabled = "manual_disabled"
-            case disabledReason = "disabled_reason"
-            case manualReason = "manual_reason"
-            case consecutiveFails = "consecutive_fails"
-        }
+    }
+    private struct Usage: Decodable {
+        struct Bucket: Decodable { let scope, t: String? }
+        let windowFrom, windowTo: String
+        let totals: WorkBuddyMetrics
+        let byAccount, byModel: [UsageRow]?
+        let series: [Bucket]?
+        let since, lastError: String?
+        let failedFlushes: Int?
+    }
+    private struct UsageRow: Decodable {
+        let key: String
+        let realm: String?
+        let metrics: WorkBuddyMetrics
+        enum CodingKeys: String, CodingKey { case key, realm }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            uid = try c.decode(String.self, forKey: .uid)
-            nickname = try c.decodeIfPresent(String.self, forKey: .nickname)
-            credits = try c.decodeIfPresent(Int64.self, forKey: .credits)
-            disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
-            manualDisabled = try c.decodeIfPresent(Bool.self, forKey: .manualDisabled) ?? false
-            cooling = try c.decodeIfPresent(Bool.self, forKey: .cooling) ?? false
-            disabledReason = try c.decodeIfPresent(String.self, forKey: .disabledReason)
-            manualReason = try c.decodeIfPresent(String.self, forKey: .manualReason)
-            reason = try c.decodeIfPresent(String.self, forKey: .reason)
-            consecutiveFails = try c.decodeIfPresent(Int.self, forKey: .consecutiveFails)
-            guard consecutiveFails.map({ $0 >= 0 }) ?? true else { throw ProviderError.incompatibleResponse }
+            key = try c.decode(String.self, forKey: .key)
+            realm = try c.decodeIfPresent(String.self, forKey: .realm)
+            metrics = try WorkBuddyMetrics(from: decoder)
         }
     }
 }
