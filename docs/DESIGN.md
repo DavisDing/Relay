@@ -61,10 +61,10 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 - `ProviderSnapshot` 持久化余额、今日/月消费、请求量、模型使用、能力、数据新鲜度、账户汇率和 workbuddy2api 子账户。
 - `DailyUsageRecord` 保存账户级日消费及可选 `modelUsages`，或保存网关日用量 `workBuddy`。nil 表示未知，空数组表示已知无模型。日模型随日记录原子持久化、同步和备份，CSV 仍只导出日消费。
 - `RelaySettings` 当前 schema 1，包含数据刷新间隔、额度/汇率刷新周期、菜单栏今日消费、基础币种、默认低余额阈值、历史保留和同步开关。新建设置的额度和汇率刷新周期默认为每周。读取本地库、同步、配置和备份时均要求 `rateRefreshInterval` 存在。
-- `FileLocalRepository` 只读取本地 schema 3。账户、快照、日记录、设置和删除记录均为必填，设置修改时间和待清理凭据引用可省略。只有文件不存在时才初始化空库。同步与备份使用 `RelaySyncData` schema 2，配置使用 `RelayConfigurationArchive` schema 1。
+- `FileLocalRepository` 写入本地 schema 3，打开 schema 2 时一次性升级。账户、快照、日记录、设置和删除记录均为必填，设置修改时间和待清理凭据引用可省略。只有文件不存在时才初始化空库。同步与备份使用 `RelaySyncData` schema 2，配置使用 `RelayConfigurationArchive` schema 1。
 - 本机凭据文件使用 schema 1，每条 `ProviderCredential` 使用 schema 2；读取时额外接受紧邻前一版 schema 1，并在完整解码后把全部条目原子升级为 schema 2。未知版本或缺少必填秘密时拒绝载入和改写文件。DeepSeek 平台令牌仍可省略。便携 UUID 引用不是凭据正文；合并不能覆盖已保存的本机引用。
 - `RepositoryPerformanceDiagnostics` 与同步耗时只供运行期使用；本地历史按账户建立读取索引，写入仍全量 JSON 原子替换。
-- 当前格式只接受匹配的版本和完整的必填字段。本机凭据允许一次性从紧邻前一版升级；其他数据版本不匹配时拒绝降级和损坏库恢复。当前版本缺必填字段时按内容损坏处理。两种情况都保留原件。开发和回归使用新数据。
+- 当前格式只接受匹配的版本和完整的必填字段。本机业务库和凭据分别支持指定的单步升级。其他不支持的版本拒绝降级和损坏库恢复。当前版本缺必填字段时按内容损坏处理。两种情况都保留原件。开发和回归使用新数据。
 
 ### 文件边界
 
@@ -160,7 +160,7 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 **目标与基线**
 
-按 REQUIREMENT 4.2、4.4、AC-012/015/036～038，现有 `workbuddy2api` 供应商切换到新面板，保留父网关配置、子账户只读投影和积分单位。移除进程累计和差分，不采集请求日志。
+按 REQUIREMENT 4.2、4.4、AC-012/015/036～039，现有 `workbuddy2api` 供应商切换到新面板，保留父网关配置、子账户只读投影和积分单位。移除进程累计和差分，不采集请求日志。
 
 **接口依据（VERIFIED，仅源码）**
 
@@ -206,7 +206,9 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 - `WorkBuddyUsage.swift` 用同一种积分用量结构表达窗口总计、按 UID 合计、按模型合计，保留请求/失败、Token、缓存计数、积分、样本数、样本 Token、覆盖和窗口时间。用量快照保存今日和当月，月窗口仅保留网关与 UID 合计。`CreditMetrics.available/consumedToday` 从已核实值投影，`earnedToday` 无来源时为空。能力按实际成功维度声明，货币 `balance/todaySpend/monthSpend` 均为空。
 - `DailyUsageRecord` 增加网关日用量字段，每父账户每天一条，嵌入该日各 UID 和网关模型聚合。货币 `spend` 留空，积分不包装成 `MoneyValue`。只保留必要聚合，不在历史复制昵称、原始状态或请求。同步合并、备份校验和恢复按整个日记录处理，校验供应商、父 ID、窗口及键唯一性。换址、删除与保留期裁剪随父账户生效。货币汇总、菜单栏、预算和通知排除积分。`DataTransferService` 按供应商过滤货币 CSV，避免把网关记录导成未知货币消费。保留 Pipio/DeepSeek 规则。
-- 本地 schema 2 → 3，`RelaySyncData`（同步及备份）1 → 2，配置与凭据格式不变。原因是旧日记录以 CNY 承载积分，无法安全辨别完整日用量。此选择会使整库及旧同步/备份不可直接载入，包括其他供应商的旧记录。按开发期规则用隔离新数据验证，沿用版本拒绝和原件保护，不自动清库、不加旧协议或历史转换分支。
+- 本地业务库由 schema 2 一次升级至 3。按账户 UUID 识别网关，在解码旧快照与日记录的内容前剔除网关项。保留完整账户配置、本机凭据引用、其他供应商快照与日历史、设置及其时间戳、删除标记和待清理引用。旧积分差分无法还原按日面板统计，不做换算。无须读取凭据或联网即可完成升级。
+- 新库编码后重解码并核对内容，使用 `PrivateFileWriter` 写入私有临时文件，同步后复核原文件内容再原子替换。原文件发生变化、记录归属不明、必填字段缺失或写入失败时不覆盖原件。升级只适用于本机业务库，同步和备份仍要求 `RelaySyncData` schema 2。
+- 启动或重试打开成功后走已有自动刷新。停用账户不采集。网关缺少面板快照用量及历史时，首次成功获取日、月用量并提交后，沿用新建账户的 7 日范围补查前 6 天。网络失败不回滚账户配置，显式回填仍可补查 7/30 日。
 - `ProviderKind.displayName` 由 `WordBuddy2Api` 改为 `WorkBuddy2API Panel`，保留枚举原值。添加/编辑沿用地址和密钥。测活分别反馈账户可读与用量能力。`RelayStore.makeAccountModel/makeSubAccountModel` 补齐父子积分投影。`MainPopoverView` 右侧保留可用积分，左侧第二行将“消耗未提供”换成今日积分或未知。站点按网关总量展示，`creditTotal` 不再累加子行。同一 origin 配置多次时，按站点取最近一次有效的网关总量一次，冲突或过期则提示未知。搜索、隐藏金额、辅助文本与空池入口沿用原规则。
 - `RelayStore.accountDetail`、`DailyModelUsageService`、`HistoryCoverage` 和 `AccountDetailView` 按父 ID 取日记录，子账户再按 UID 取数。仪表显示可用、今日与本月已记录积分。近 7 日积分趋势缺日断开，部分样本注明覆盖。点选后请求与 Token 跟随该日和当前账户，顶部今日/月度不变。悬停查看失败、输入输出及缓存计数。子账户右键菜单可打开所属网关详情。没有子项时不借父合计。跨日或所选日期移出窗口后回到今天。
 - `ModelAnalysisPanel` 使用日积分范围。父、子详情均标“网关全部账户 · 日期”，从父日记录取模型。沿用五列、排序、Top 5、悬停与辅助操作，末两列为积分/百万、当日积分。`ModelAnalysisService` 按积分样本分母计算，缺少可比完整积分时不显示占比。保留现有窗口尺寸、材质、状态折叠区与导航，不加常驻筛选器。
@@ -218,12 +220,12 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 | `WorkBuddy2APIContractChecks`、重定向专项 | 只发白名单 GET，校验 Bearer 范围、空池 503、UID 重复、停用后 raw 仍有值、暂停号有余额、认证异常和恢复。状态成功但用量 403/404/429 时区分原因，不丢余额或泄漏原始响应。 |
 | `RefreshSchedulingChecks`、`HistoryBackfillChecks` | 昨日结束秒和今日零点各计一次，覆盖跨月、夏令时、服务器错位、折日、回显缺失、重启和离线补查。同日 2 → 5 → 5 最终为 5。断网、取消、换址或提交失败无半批。 |
 | `AccountDetailRefreshChecks`、`SiteAccountGroupChecks`、模型回归 | 双网关同 UID、同名不同 UID、已移除 UID 和父子切换互不串数。3 次尝试、2 个积分样本、总 Token 2000、样本 Token 1000、积分 0.5 时显示部分覆盖，单价 500 积分/百万。缓存命中 1、未命中 3 显示 25%。另测无样本、实测零、空表与未知。 |
-| 存储、同步和导出回归 | 新格式原子写入及重开、恢复、同日替换与换址清理。旧版本拒绝且原件未改，积分不进入金额汇总或 CSV 金额列。 |
+| 存储、同步和导出回归 | 新格式原子写入及重开、恢复、同日替换与换址清理。上一版本地业务库迁移并重开，未知版本拒绝且原件未改，积分不进入金额汇总或 CSV 金额列。 |
 | 真实环境 | 在同一反代、时区和相同查询区间对比面板用量页的网关、两名子账户与模型行，核对空日和已结束历史日。实际菜单栏验证日期联动、范围标签和脱敏。无需触发模型调用或远端管理操作。 |
 
 按第 11 节运行离线回归（含 wb2api 契约）、契约脚本、重定向专项及 GUI 编译。真实对账前核对目标部署的接口可达性，若面板仅在子路径开放或需额外认证，标记 `NEEDS_CONFIRMATION`，不扩大凭据发送范围。
 
-建议同步更新 AI_CONTEXT 的长期事实，包括本地库 schema 3、同步与备份 schema 2、面板只读接口、UID 合计及随趋势日期切换的网关模型。
+建议同步更新 AI_CONTEXT 的长期事实，包括本地库 schema 2 到 3 的一次性升级、同步与备份 schema 2、面板只读接口、UID 合计及随趋势日期切换的网关模型。
 
 ## 7. 同步、导入导出与备份
 
@@ -360,7 +362,7 @@ GitHub REST API 明确返回 403 限流或 429 时，记录 `Retry-After`（秒�
 | 账户与表单（AC-001/002/005/008/014） | `AccountFeedbackChecks`、`AccountFormPreferencesChecks`、`UnfinishedFeatureChecks`、`RegressionChecks` | 覆盖验证中删除、写入中停用、换址、重启重试、阈值与设置并发；不代替真实表单操作 |
 | 刷新与故障（AC-003/009/010/011） | `RefreshSchedulingChecks`、`StorageRecoveryChecks`、`RegressionChecks` | 不代替真实睡眠唤醒、网络及供应商对账 |
 | 历史/预算/模型（AC-004/006/012/013/015） | `HistoryBackfillChecks`、`ProductFeatureChecks`、`PipioDashboardContractChecks` | fixture 统计不等于官网真实账单对账或系统通知体验 |
-| WorkBuddy2API Panel（AC-012/015/036～038） | `WorkBuddy2APIContractChecks`、`SiteAccountGroupChecks`、`AccountDetailRefreshChecks`、`scripts/test-provider-redirects.sh` | 用合成响应验证身份、状态、时间窗口、回填、积分与模型归属。真实部署对账另行验收。 |
+| WorkBuddy2API Panel（AC-012/015/036～039） | `WorkBuddy2APIContractChecks`、`SiteAccountGroupChecks`、`AccountDetailRefreshChecks`、`scripts/test-provider-redirects.sh` | 用合成响应验证身份、状态、时间窗口、回填、积分与模型归属。真实部署对账另行验收。 |
 | 迁移/备份（AC-016/017/018） | `DataTransferChecks`、`TransferIntegrationChecks`、`BackupMigrationChecks` | 此三组检查不含真实目录选择器及断电；子进程中断由 StrengtheningChecks 单列验证 |
 | 备份日期/导航（AC-019/020） | GUI build-only，`WindowNavigationContractChecks` 的实际运行需图形会话 | 日期专门行为检查和真实界面验收尚未执行 |
 | 同步（AC-007/021） | `SyncSafetyChecks`、`SyncConflictContractTests`、双机 fixture 脚本 | 对照三种决策、过期报告、部分写入和文件回读；不证明真实 iCloud 下载、冲突或第二台 Mac |

@@ -222,7 +222,7 @@ public final class RefreshCoordinator {
         let historyCalendar = account.providerKind == .deepseek ? DeepSeekUsageService.historyCalendar : calendar
         var snapshot = fetched
         var dailyRecord = fetched.todayRecord(for: account.providerKind, calendar: historyCalendar)
-        var closeYesterday = false
+        var historyDays: Int?
         if var report = fetched.workBuddy, account.providerKind == .workbuddy2api {
             if report.issue == .limited {
                 let until = scheduler.recordRateLimit(for: account.siteOrigin, retryAfter: report.retryAfter)
@@ -231,16 +231,26 @@ public final class RefreshCoordinator {
             if let record = dailyRecord, let window = report.today {
                 let history = try repository.dailyUsage(accountID: account.id, limit: nil)
                 let existing = history.first(where: { $0.id == record.id })?.workBuddy
+                // If only the month failed on first contact, today's row may
+                // already be present when the panel next becomes available.
+                let firstPanelRead = oldSnapshot == nil ||
+                    (oldSnapshot?.workBuddy?.month == nil && oldSnapshot?.workBuddy?.issue != nil)
                 if !window.canReplace(existing) {
                     dailyRecord = nil
                     report.today = nil
                     report.issue = .reset
+                } else if firstPanelRead, report.issue == nil, history.allSatisfy({ $0.id == record.id }) {
+                    // A migrated gateway has its configuration but no panel data.
+                    // Seed the same seven-day view as adding a new account.
+                    historyDays = 7
                 } else if let prior = oldSnapshot, report.issue == nil {
                     let yesterday = calendar.date(byAdding: .day, value: -1, to: window.from)
                     let last = history.first(where: { $0.day == yesterday })?.workBuddy
                     // A status-only refresh after midnight must not suppress the first successful recheck.
-                    closeYesterday = (prior.fetchedAt < window.from || prior.workBuddy?.today == nil)
-                        && last?.to != window.from.addingTimeInterval(-1)
+                    if (prior.fetchedAt < window.from || prior.workBuddy?.today == nil)
+                        && last?.to != window.from.addingTimeInterval(-1) {
+                        historyDays = 2
+                    }
                 }
             }
             if let previous = oldSnapshot?.workBuddy?.month,
@@ -268,8 +278,7 @@ public final class RefreshCoordinator {
               current == account else { throw CancellationError() }
         try repository.commitRefresh(snapshot, dailyUsage: dailyRecord)
 
-        // Re-query the closed day once to cover attempts after yesterday's last poll.
-        if closeYesterday { enqueueHistory(accountID: account.id, count: 2) }
+        if let historyDays { enqueueHistory(accountID: account.id, count: historyDays) }
         return snapshot
     }
 

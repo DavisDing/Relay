@@ -118,9 +118,9 @@ public enum LocalRepositoryError: LocalizedError, Equatable, Sendable {
 /// part of this schema and are referenced only by a stable account UUID.
 @MainActor
 public final class FileLocalRepository: LocalRepository {
-    private struct State: Codable {
+    private struct State: Codable, Equatable {
         static let currentSchemaVersion = 3
-        let schemaVersion: Int
+        var schemaVersion: Int
         var accounts: [AccountConfiguration]
         var snapshots: [ProviderSnapshot]
         var dailyUsage: [DailyUsageRecord]
@@ -147,19 +147,43 @@ public final class FileLocalRepository: LocalRepository {
             self.deletedAccountIDs = deletedAccountIDs
         }
 
+        private struct RecordOwner: Decodable { let accountID: UUID }
+
         enum CodingKeys: String, CodingKey { case schemaVersion, accounts, snapshots, dailyUsage, settings, settingsUpdatedAt, deletedAccountIDs, cleanupReferences }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
-            guard schemaVersion == Self.currentSchemaVersion else {
+            guard schemaVersion == Self.currentSchemaVersion || schemaVersion == 2 else {
                 throw LocalRepositoryError.unsupportedVersion
             }
             do { settings = try c.decode(RelaySettings.self, forKey: .settings) }
             catch is RelaySettings.UnsupportedVersion { throw LocalRepositoryError.unsupportedVersion }
             accounts = try c.decode([AccountConfiguration].self, forKey: .accounts)
-            snapshots = try c.decode([ProviderSnapshot].self, forKey: .snapshots)
-            dailyUsage = try c.decode([DailyUsageRecord].self, forKey: .dailyUsage)
+            if schemaVersion == 2 {
+                // Only the previous local file is eligible. Its gateway snapshots
+                // and CNY deltas cannot represent panel usage. Route by owner
+                // before decoding, so no legacy provider models are needed.
+                let owners = Set(accounts.map(\.id))
+                guard owners.count == accounts.count else { throw LocalRepositoryError.corruptData }
+                let gateways = Set(accounts.filter { $0.providerKind == .workbuddy2api }.map(\.id))
+                func retained<T: Decodable>(_ type: T.Type, forKey key: CodingKeys) throws -> [T] {
+                    var items = try c.nestedUnkeyedContainer(forKey: key)
+                    var values: [T] = []
+                    while !items.isAtEnd {
+                        let item = try items.superDecoder()
+                        let owner = try RecordOwner(from: item).accountID
+                        guard owners.contains(owner) else { throw LocalRepositoryError.corruptData }
+                        if !gateways.contains(owner) { values.append(try T(from: item)) }
+                    }
+                    return values
+                }
+                snapshots = try retained(ProviderSnapshot.self, forKey: .snapshots)
+                dailyUsage = try retained(DailyUsageRecord.self, forKey: .dailyUsage)
+            } else {
+                snapshots = try c.decode([ProviderSnapshot].self, forKey: .snapshots)
+                dailyUsage = try c.decode([DailyUsageRecord].self, forKey: .dailyUsage)
+            }
             guard RelaySyncData.validPanelUsage(accounts: accounts, snapshots: snapshots, records: dailyUsage) else {
                 throw LocalRepositoryError.corruptData
             }
@@ -201,8 +225,19 @@ public final class FileLocalRepository: LocalRepository {
             do { try Self.applyOwnerOnlyPermissions(to: resolvedURL) }
             catch { throw LocalRepositoryError.unreadable }
             do {
-                state = try decoder.decode(State.self, from: data)
+                var loaded = try decoder.decode(State.self, from: data)
                 loadedBytes = data.count
+                if loaded.schemaVersion == 2 {
+                    loaded.schemaVersion = State.currentSchemaVersion
+                    let replacement = try encoder.encode(loaded)
+                    guard try decoder.decode(State.self, from: replacement) == loaded else {
+                        throw LocalRepositoryError.corruptData
+                    }
+                    do { try PrivateFileWriter.write(replacement, to: resolvedURL, replacing: data) }
+                    catch { throw LocalRepositoryError.unavailable }
+                    loadedBytes = replacement.count
+                }
+                state = loaded
             } catch let error as LocalRepositoryError {
                 throw error
             } catch { throw LocalRepositoryError.corruptData }

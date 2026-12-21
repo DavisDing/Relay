@@ -46,11 +46,24 @@ enum StorageRecoveryChecks {
         store.retryOpeningStorage()
         try check(!store.storageAvailability.isAvailable && (try Data(contentsOf: url)) == original, "Failed retry preserves original bytes and failure state")
 
-        try Data("{\"schemaVersion\":2}".utf8).write(to: url)
+        try Data("{\"schemaVersion\":4}".utf8).write(to: url)
         let unsupportedBytes = try Data(contentsOf: url)
         store.retryOpeningStorage()
         try check(store.storageAvailability == .unavailable(.unsupportedVersion), "Unknown versions are not corruption")
-        try check(try Data(contentsOf: url) == unsupportedBytes, "Previous schema is never rewritten")
+        try check(try Data(contentsOf: url) == unsupportedBytes, "Unknown schema is never rewritten")
+
+        let incomplete = Data(#"{"schemaVersion":2,"accounts":[]}"#.utf8)
+        try incomplete.write(to: url)
+        store.retryOpeningStorage()
+        try check(store.storageAvailability == .unavailable(.corruptData) && (try Data(contentsOf: url)) == incomplete,
+                  "An incomplete previous version cannot be silently reset or partially migrated")
+        do {
+            try PrivateFileWriter.write(Data("replacement".utf8), to: url, replacing: unsupportedBytes)
+            throw StorageRecoveryFailure(description: "Migration overwrote an externally changed local file")
+        } catch is CocoaError {}
+        try check(try Data(contentsOf: url) == incomplete, "Failed compare before rename preserves newer file")
+        let contents = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        try check(!contents.contains { $0.hasSuffix(".tmp") }, "Failed upgrade leaves no temporary data")
 
         // A directory at the expected file path must be an unreadable file,
         // including when fileExists alone would misleadingly suggest a valid path.
