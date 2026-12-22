@@ -205,14 +205,30 @@ enum WorkBuddy2APIContractChecks {
             try workBuddyVerify(store.health(for: account.id).freshness == .fresh && store.accounts.first?.status == .ok &&
                 store.dashboardAccounts.first?.status == .ok && !store.hasAnyWarning,
                 "Month coverage alone must not flag the gateway, child, or menu bar, including cached reports")
+            let site = store.creditTotal(accountIDs: [account.id], consumed: true)
+            let child = store.dashboardAccounts.first?.todayCreditUsage
+            try workBuddyVerify(site.value == 0.5 && !site.isComplete && site.coverageNote == "积分样本 2/3" &&
+                site.excludedAccountIDs.isEmpty && store.accounts.first?.todayCreditUsage == site &&
+                child?.value == 0 && child?.isComplete == false && child?.coverageNote == "积分样本 1/2",
+                "Partial samples retain measured gateway points and the child's measured zero independently")
+            try workBuddyVerify(RelayNumberFormatter.creditConsumption(site, hidden: false).hasPrefix("今日已记录 ") &&
+                RelayNumberFormatter.creditConsumption(child, hidden: false) == "今日已记录 0.00 积分" &&
+                RelayNumberFormatter.creditConsumption(site, hidden: true) == "今日消耗 ••••",
+                "Home distinguishes measured amounts, partial coverage and hidden amounts")
         }
         store.updateTemporalPresentation(at: now.addingTimeInterval(86400))
         try workBuddyVerify(store.health(for: account.id).freshness == .stale && store.hasAnyWarning, "Expired cache still warns")
+        try workBuddyVerify(store.creditTotal(consumed: true).value == nil &&
+            store.dashboardAccounts.first?.consumedPointsToday == nil, "Old usage cannot become today's credits")
         let reauth = try await snapshot(auth: "reauth")
         try display(reauth)
         try workBuddyVerify(store.dashboardAccounts.first?.status == .error("需要重新登录") && store.hasAnyWarning,
             "A real child authentication problem remains visible")
         let day = try await snapshot(since: "2026-03-09T09")
+        try display(day)
+        try workBuddyVerify(store.creditTotal(consumed: true).value == 0.5 &&
+            store.creditTotal(consumed: true).coverageNote?.contains("今日用量仅部分覆盖") == true && store.hasAnyWarning,
+            "Incomplete time coverage preserves measured usage and still warns")
         let mismatch = try await snapshot(available: 99)
         var storage = monthly.workBuddy
         storage?.month?.storageWarning = true

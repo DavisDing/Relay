@@ -241,7 +241,9 @@ public struct MainPopoverView: View {
         let expanded = site.accounts.count > 1 && expandedSites.contains(site.id)
         let title = site.kind == .workbuddy2api && site.parents.count == 1 ? site.parents[0].name
             : showAddress ? site.address : site.kind.displayName
-        let consumption = siteConsumption(site)
+        let usage = site.kind == .workbuddy2api ? store.creditTotal(accountIDs: site.enabledParentIDs, consumed: true) : nil
+        let consumption = siteConsumption(site, usage: usage)
+        let coverage = coverageSuffix(usage)
         let (balance, fullBalance) = siteValues(site)
         return VStack(spacing: 0) {
             HStack(spacing: 3) {
@@ -273,8 +275,8 @@ public struct MainPopoverView: View {
                     .padding(.horizontal, 10).padding(.vertical, 9)
                 }
                 .buttonStyle(RelayCardButtonStyle())
-                .help(site.kind.displayName + " · " + site.address)
-                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)，\(site.kind == .workbuddy2api ? "可用积分" : "余额") \(fullBalance)")
+                .help(site.kind.displayName + " · " + site.address + coverage)
+                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(site.kind == .workbuddy2api ? "可用积分" : "余额") \(fullBalance)")
                 .accessibilityValue(site.accounts.count == 1 ? "" : expanded ? "已展开" : "已折叠")
                 .accessibilityHint(site.accounts.count == 1 ? "打开账户详情" : "展开或收起此站点的账户")
             }
@@ -320,16 +322,17 @@ public struct MainPopoverView: View {
         return (compactMoney(value, currency: store.settings.baseCurrency), money(value, currency: store.settings.baseCurrency))
     }
 
-    private func siteConsumption(_ site: SiteAccountGroup) -> String {
+    private func siteConsumption(_ site: SiteAccountGroup, usage: CreditDashboardTotal?) -> String {
         if site.kind == .workbuddy2api {
-            return creditConsumption(store.creditTotal(accountIDs: site.enabledParentIDs, consumed: true).value)
+            return RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
         }
         let total = store.todaySpendTotal(forAccountIDs: site.enabledParentIDs)
         return "今日消耗 " + money(total.isComplete ? total.value?.amount : nil, currency: store.settings.baseCurrency)
     }
 
-    private func creditConsumption(_ points: Decimal?) -> String {
-        "今日消耗 " + amount(points.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
+    private func coverageSuffix(_ usage: CreditDashboardTotal?) -> String {
+        guard !homeAmountsHidden, let note = usage?.coverageNote else { return "" }
+        return " · " + note
     }
 
     private func accountValue(_ account: AccountModel, compact: Bool = true) -> String {
@@ -349,8 +352,9 @@ public struct MainPopoverView: View {
     }
 
     private func accountRow(_ account: AccountModel) -> some View {
-        let consumption = account.kind == .workbuddy2api ? creditConsumption(account.consumedPointsToday)
+        let consumption = account.kind == .workbuddy2api ? RelayNumberFormatter.creditConsumption(account.todayCreditUsage, hidden: homeAmountsHidden)
             : "今日消耗 " + money(account.todaySpend, currency: account.currency)
+        let coverage = coverageSuffix(account.todayCreditUsage)
         let health = healthPresentation(account)
         let fullValue = accountValue(account, compact: false)
         return HStack(spacing: 3) {
@@ -384,8 +388,8 @@ public struct MainPopoverView: View {
                 .padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
             }
             .buttonStyle(RelayCardButtonStyle())
-            .help(health.detail)
-            .accessibilityLabel("查看 \(account.name) 的详情与走势，\(consumption)，\(account.kind == .workbuddy2api ? "可用积分" : "余额") \(fullValue)")
+            .help(health.detail + coverage)
+            .accessibilityLabel("查看 \(account.name) 的详情与走势，\(consumption)\(coverage)，\(account.kind == .workbuddy2api ? "可用积分" : "余额") \(fullValue)")
             .accessibilityValue(health.detail)
         }
         .foregroundStyle(highlightedAccountID == account.id ? Color.accentColor : Color.primary)

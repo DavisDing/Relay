@@ -87,8 +87,6 @@ public struct AccountDetailView: View {
     public var body: some View {
         let points = displayedHistoryPoints
         let models = selectedDailyModels
-        let items = account.kind == .workbuddy2api ? DailyModelUsageService.panelModels(panelDay(selectedModelDate))
-            : models.map { ModelUsageItem.items(from: $0, currency: account.currency) }
         VStack(spacing: 0) {
             RelayPageHeader(title: "账户详情", onBack: onClose,
                 accessorySystemImage: accountWebsiteURL == nil ? nil : "safari",
@@ -103,13 +101,17 @@ public struct AccountDetailView: View {
                     if account.kind == .deepseek, deepSeekUsageReport?.coverage == .unsupported {
                         DeepSeekUsageSection(report: deepSeekUsageReport)
                     }
-                    ModelAnalysisPanel(items: items, dateLabel: selectedModelDateLabel,
-                        scope: account.kind == .workbuddy2api ? .dailyCredits : .dailySpend,
-                        unavailableMessage: account.kind == .workbuddy2api
-                            ? "该日网关模型明细不可用。"
-                            : historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate)
-                                ? "当天暂无可用模型明细，请刷新账户。"
-                                : "该日期暂无可用模型明细，可在编辑账户中回填历史。")
+                    if account.showsModelUsage {
+                        let items = account.kind == .workbuddy2api ? DailyModelUsageService.panelModels(panelDay(selectedModelDate))
+                            : models.map { ModelUsageItem.items(from: $0, currency: account.currency) }
+                        ModelAnalysisPanel(items: items, dateLabel: selectedModelDateLabel,
+                            scope: account.kind == .workbuddy2api ? .dailyCredits : .dailySpend,
+                            unavailableMessage: account.kind == .workbuddy2api
+                                ? "该日网关模型明细不可用。"
+                                : historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate)
+                                    ? "当天暂无可用模型明细，请刷新账户。"
+                                    : "该日期暂无可用模型明细，可在编辑账户中回填历史。")
+                    }
                     if account.kind != .workbuddy2api, monthlyBudget != nil, let id = UUID(uuidString: account.id) {
                         DisclosureGroup("本月预算与提醒") {
                             BudgetAccountPanel(budget: monthlyBudget, snapshot: budgetSnapshot,

@@ -172,7 +172,58 @@ enum SiteAccountGroupChecks {
         let children = store.dashboardAccounts.filter { $0.parentAccountID.map(duplicateIDs.contains) == true }
         try check(children.count == 2 && children.allSatisfy { $0.consumedPointsToday == 3 },
                   "Each parent projects only the matching child total")
+        let complete = store.creditTotal(accountIDs: duplicateIDs, consumed: true)
+        try check(complete.isComplete && complete.coverageNote == nil &&
+                  RelayNumberFormatter.creditConsumption(complete, hidden: false) == "今日消耗 6.00 积分",
+                  "Complete samples keep the ordinary consumption label")
+        try checkPanelSamples()
         print("PASS: site identity, filtering, gateway visibility, ordering and site totals")
+    }
+
+    private static func checkPanelSamples() throws {
+        let repo = InMemoryLocalRepository()
+        let now = Date()
+        let origin = URL(string: "https://sample-gateway.invalid")!
+        let gateway = AccountConfiguration(displayName: "Samples", providerKind: .workbuddy2api, siteOrigin: origin)
+        let duplicate = AccountConfiguration(displayName: "Duplicate", providerKind: .workbuddy2api, siteOrigin: origin)
+        func save(_ account: AccountConfiguration, samples: Int64) throws {
+            let children = ["zero", "unknown", "missing", "measured"].map {
+                ProviderSubAccountSnapshot(parentAccountID: account.id, externalID: $0, displayName: $0, availablePoints: 1)
+            }
+            let window = WorkBuddyWindow(from: Calendar.current.startOfDay(for: now), to: now,
+                totals: WorkBuddyMetrics(requests: 444, credits: 6, creditSamples: samples),
+                accounts: [
+                    .init(key: "zero", realm: nil, metrics: WorkBuddyMetrics(requests: 1, credits: 0, creditSamples: 1)),
+                    .init(key: "unknown", realm: nil, metrics: WorkBuddyMetrics(requests: 1, credits: 0, creditSamples: 0)),
+                    .init(key: "measured", realm: nil, metrics: WorkBuddyMetrics(requests: 442, credits: 6, creditSamples: samples - 1))
+                ])
+            try repo.upsertAccount(account)
+            try repo.upsertSnapshot(ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
+                requestCount: 444, capabilities: [.todayUsage], freshness: .fresh, fetchedAt: now,
+                rate: AccountRate(accountID: account.id, source: .providerNativeCurrency, nativeCurrency: .cny),
+                subAccounts: children, workBuddy: WorkBuddyReport(today: window)))
+        }
+        try save(gateway, samples: 429)
+        let store = RelayStore(repository: repo, credentialStore: InMemoryCredentialStore(),
+            adapters: ProviderAdapterRegistry(adapters: []), automaticallyRefresh: false)
+        store.updateTemporalPresentation(at: now)
+        func usage(_ uid: String) -> CreditDashboardTotal? {
+            store.dashboardAccounts.first { $0.externalID == uid }?.todayCreditUsage
+        }
+        try check(store.dashboardAccounts.count == 4 && usage("zero")?.value == 0 && usage("zero")?.isComplete == true &&
+                  usage("measured")?.value == 6 && usage("measured")?.coverageNote == "积分样本 428/442",
+                  "Every child has its own coverage, including complete zero and partial positive credits")
+        try check(usage("unknown") == nil && usage("missing") == nil &&
+                  RelayNumberFormatter.creditConsumption(usage("unknown"), hidden: false) == "今日消耗 —",
+                  "No samples and no UID row both stay unknown")
+        try save(duplicate, samples: 429)
+        store.updateTemporalPresentation(at: now)
+        let site = store.creditTotal(consumed: true)
+        try check(site.value == 6 && !site.isComplete && site.coverageNote == "积分样本 429/444",
+                  "Partial readings for duplicate configurations count only once")
+        try save(duplicate, samples: 430)
+        store.updateTemporalPresentation(at: now)
+        try check(store.creditTotal(consumed: true).value == nil, "Conflicting simultaneous coverage stays unknown")
     }
 
     private static func providerCalendarTrend() throws {

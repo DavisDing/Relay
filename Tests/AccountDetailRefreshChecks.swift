@@ -197,26 +197,33 @@ enum AccountDetailRefreshChecks {
             throw DetailRefreshFailure(message: "pause takes precedence over cooling")
         }
         let parentDetail = try requireDetail(store, parent.id.uuidString)
-        try check(updated.modelUsages.first?.cost == 3 && parentDetail.modelUsages.first?.cost == 3,
-                  "Child and parent share selected day gateway models")
+        try check(!updated.account.showsModelUsage && updated.modelUsages.isEmpty &&
+                  parentDetail.account.showsModelUsage && parentDetail.modelUsages.first?.cost == 3,
+                  "Only the gateway detail exposes model rows")
         try check(updated.spendPoints.last?.amount == Decimal(string: "1.5") && parentDetail.spendPoints.last?.amount == 3,
                   "Child usage uses its UID, not the parent total")
         await store.refreshAll()
         let failed = try requireDetail(store, oldChild.id)
         try check(failed.account.availablePoints == 125, "Gateway failure retains credits")
-        try check(failed.modelUsages.first?.cost == 3,
-                  "Failed refresh retains complete daily model projection")
+        try check(failed.modelUsages.isEmpty && failed.account.consumedPointsToday == nil &&
+                  failed.spendPoints.last?.amount == Decimal(string: "1.5") &&
+                  (try requireDetail(store, parent.id.uuidString)).modelUsages.first?.cost == 3,
+                  "A failed refresh keeps cached UID history and gateway models separate from live usage")
         guard case .error = failed.account.status else { throw DetailRefreshFailure(message: "Gateway error reaches child detail") }
         store.setHidden(accountID: parent.id, hidden: true)
         try check(store.dashboardAccounts.isEmpty, "Hidden gateway stays excluded from home")
         try check(try requireDetail(store, oldChild.id).account.availablePoints == 125, "Hiding gateway retains child detail")
         await store.refresh(accountID: parent.id)
-        try check(try requireDetail(store, oldChild.id).modelUsages.first?.cost == 4, "Hidden gateway detail still receives refreshes")
+        let hidden = try requireDetail(store, oldChild.id)
+        try check(hidden.modelUsages.isEmpty && hidden.spendPoints.last?.amount == 2 &&
+                  (try requireDetail(store, parent.id.uuidString)).modelUsages.first?.cost == 4,
+                  "Hidden gateway and child details refresh within their own scope")
         store.setEnabled(accountID: parent.id, enabled: false)
         try check(store.snapshots.isEmpty, "Disabled snapshots stay excluded from totals")
         let disabled = try requireDetail(store, oldChild.id)
-        try check(!disabled.account.isEnabled && disabled.account.availablePoints == 125 && disabled.modelUsages.first?.cost == 4,
-                  "Disabled gateway retains full cached child detail")
+        try check(!disabled.account.isEnabled && disabled.account.availablePoints == 125 &&
+                  disabled.modelUsages.isEmpty && disabled.spendPoints.last?.amount == 2,
+                  "Disabled gateway retains cached child usage without exposing gateway models")
         guard case .warning("网关已停用") = disabled.account.status else {
             throw DetailRefreshFailure(message: "Disabled gateway status reaches child")
         }

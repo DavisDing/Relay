@@ -405,11 +405,13 @@ public struct CreditDashboardTotal: Sendable, Equatable {
     public let value: Decimal?
     public let isComplete: Bool
     public let excludedAccountIDs: Set<UUID>
+    public let coverageNote: String?
 
-    public init(value: Decimal?, isComplete: Bool, excludedAccountIDs: Set<UUID> = []) {
+    public init(value: Decimal?, isComplete: Bool, excludedAccountIDs: Set<UUID> = [], coverageNote: String? = nil) {
         self.value = value
         self.isComplete = isComplete
         self.excludedAccountIDs = excludedAccountIDs
+        self.coverageNote = coverageNote
     }
 }
 

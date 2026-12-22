@@ -58,7 +58,9 @@ public struct AccountModel: Identifiable, Sendable {
     public var siteUSDToCNY: Decimal?
     public var siteRateIsExpired: Bool
     public var availablePoints: Decimal?
-    public var consumedPointsToday: Decimal?
+    public var todayCreditUsage: CreditDashboardTotal?
+    public var consumedPointsToday: Decimal? { todayCreditUsage?.value }
+    var showsModelUsage: Bool { kind != .workbuddy2api || parentAccountID == nil }
     public var earnedPointsToday: Decimal?
     public var parentAccountID: UUID?
     public var externalID: String?
@@ -86,7 +88,7 @@ public struct AccountModel: Identifiable, Sendable {
                 siteUSDToCNY: Decimal? = nil,
                 siteRateIsExpired: Bool = false,
                 availablePoints: Decimal? = nil,
-                consumedPointsToday: Decimal? = nil,
+                todayCreditUsage: CreditDashboardTotal? = nil,
                 earnedPointsToday: Decimal? = nil,
                 parentAccountID: UUID? = nil,
                 externalID: String? = nil,
@@ -113,7 +115,7 @@ public struct AccountModel: Identifiable, Sendable {
         self.siteUSDToCNY = siteUSDToCNY
         self.siteRateIsExpired = siteRateIsExpired
         self.availablePoints = availablePoints
-        self.consumedPointsToday = consumedPointsToday
+        self.todayCreditUsage = todayCreditUsage
         self.earnedPointsToday = earnedPointsToday
         self.parentAccountID = parentAccountID
         self.externalID = externalID

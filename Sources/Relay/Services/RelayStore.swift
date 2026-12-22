@@ -700,7 +700,7 @@ public final class RelayStore: ObservableObject {
     }
 
     /// Resolve by stable identity on every view update, including gateway children
-    /// whose IDs are not UUIDs. History and model usage belong to their parent.
+    /// whose IDs are not UUIDs. Only the gateway owns the panel's model rows.
     public func accountDetail(for accountID: String) -> AccountDetailData? {
         let account: AccountModel
         if let parent = accounts.first(where: { $0.id == accountID }) {
@@ -716,10 +716,15 @@ public final class RelayStore: ObservableObject {
             records: detailHistory[snapshotID] ?? [], currency: account.currency, now: presentationDate, calendar: calendar,
             uid: account.externalID, realm: account.panelInfo?.realm)
         let snapshot = detailSnapshots.first(where: { $0.accountID == snapshotID })
-        let models = account.kind == .workbuddy2api
-            ? DailyModelUsageService.panelModels(DailyModelUsageService.panelWindow(accountID: snapshotID,
+        let models: [ModelUsageItem]?
+        if !account.showsModelUsage {
+            models = nil
+        } else if account.kind == .workbuddy2api {
+            models = DailyModelUsageService.panelModels(DailyModelUsageService.panelWindow(accountID: snapshotID,
                 day: presentationDate, records: detailHistory[snapshotID] ?? [], calendar: calendar))
-            : snapshot?.modelUsages.map { ModelUsageItem.items(from: $0, currency: account.currency) }
+        } else {
+            models = snapshot?.modelUsages.map { ModelUsageItem.items(from: $0, currency: account.currency) }
+        }
         return AccountDetailData(
             account: account,
             spendPoints: points,
@@ -826,7 +831,7 @@ public final class RelayStore: ObservableObject {
             id: child.id, name: child.displayName, kind: .workbuddy2api,
             baseURL: parent.baseURL, balance: nil, currency: .cny,
             status: status, lastUpdated: child.fetchedAt, isEnabled: parent.isEnabled,
-            availablePoints: child.availablePoints, consumedPointsToday: consumed, parentAccountID: child.parentAccountID,
+            availablePoints: child.availablePoints, todayCreditUsage: consumed, parentAccountID: child.parentAccountID,
             externalID: child.externalID, disabled: child.disabled,
             panelInfo: child.panelInfo, paused: child.paused, cooling: child.cooling,
             consecutiveFailures: child.consecutiveFailures
@@ -844,14 +849,17 @@ public final class RelayStore: ObservableObject {
         }
     }
 
-    private func currentPanelPoints(_ snapshot: ProviderSnapshot, at date: Date? = nil, uid: String? = nil, realm: String? = nil) -> Decimal? {
+    private func currentPanelPoints(_ snapshot: ProviderSnapshot, at date: Date? = nil,
+                                    uid: String? = nil, realm: String? = nil) -> CreditDashboardTotal? {
         let now = date ?? presentationDate
         guard snapshot.isCurrent(at: now, maximumAge: maximumSnapshotAge),
               accountErrors[snapshot.accountID.uuidString] == nil,
-              let window = snapshot.workBuddy?.today, !window.partial,
+              let window = snapshot.workBuddy?.today,
               window.from == calendar.startOfDay(for: now),
-              let usage = window.metrics(uid: uid, realm: realm), usage.complete else { return nil }
-        return usage.points
+              let usage = window.metrics(uid: uid, realm: realm), let points = usage.points else { return nil }
+        let notes = [usage.sampleNote, window.partial ? "今日用量仅部分覆盖" : nil].compactMap { $0 }
+        return CreditDashboardTotal(value: points, isComplete: usage.complete && !window.partial,
+                                    coverageNote: notes.isEmpty ? nil : notes.joined(separator: " · "))
     }
 
     public func creditTotal(for kind: ProviderKind = .workbuddy2api, accountIDs: Set<UUID>? = nil, consumed: Bool = false) -> CreditDashboardTotal {
@@ -862,6 +870,11 @@ public final class RelayStore: ObservableObject {
         guard !gateways.isEmpty else { return CreditDashboardTotal(value: nil, isComplete: true) }
         var excluded = Set<UUID>()
         var total = Decimal.zero
+        var coverageNote: String?
+        func reading(_ snapshot: ProviderSnapshot) -> CreditDashboardTotal? {
+            if consumed { return currentPanelPoints(snapshot) }
+            return snapshot.creditMetrics?.available.map { CreditDashboardTotal(value: $0, isComplete: true) }
+        }
         // A panel key addresses the whole pool. Duplicate configurations of
         // the same origin must not multiply either its credits or its usage.
         for group in Dictionary(grouping: gateways, by: SiteAccountGroup.identity).values {
@@ -871,17 +884,19 @@ public final class RelayStore: ObservableObject {
                   let latest = candidates.max(by: { $0.fetchedAt < $1.fetchedAt }),
                   latest.isCurrent(at: presentationDate, maximumAge: maximumSnapshotAge),
                   accountErrors[latest.accountID.uuidString] == nil,
-                  let value = consumed ? currentPanelPoints(latest) : latest.creditMetrics?.available,
-                  candidates.filter({ $0.fetchedAt == latest.fetchedAt }).allSatisfy({
-                      (consumed ? currentPanelPoints($0) : $0.creditMetrics?.available) == value
-                  }) else {
+                  let result = reading(latest), let value = result.value,
+                  candidates.filter({ $0.fetchedAt == latest.fetchedAt }).allSatisfy({ reading($0) == result }) else {
                 excluded.formUnion(ids)
                 continue
             }
             total += value
+            if let note = result.coverageNote {
+                coverageNote = coverageNote == nil ? note : "多个网关用量仅部分覆盖"
+            }
         }
         return CreditDashboardTotal(value: excluded.isEmpty ? total : nil,
-                                    isComplete: excluded.isEmpty, excludedAccountIDs: excluded)
+                                    isComplete: excluded.isEmpty && coverageNote == nil, excludedAccountIDs: excluded,
+                                    coverageNote: excluded.isEmpty ? coverageNote : nil)
     }
 
     public func balanceTotal(for kind: ProviderKind) -> DashboardTotal {
@@ -1266,7 +1281,7 @@ public final class RelayStore: ObservableObject {
             siteUSDToCNY: snapshot?.rate.nativeCurrency == .usd ? snapshot?.rate.conversionToCNY : nil,
             siteRateIsExpired: snapshot?.rate.isExpired(at: now) ?? false,
             availablePoints: snapshot?.creditMetrics?.available,
-            consumedPointsToday: snapshot.flatMap { currentPanelPoints($0, at: now) }
+            todayCreditUsage: snapshot.flatMap { currentPanelPoints($0, at: now) }
         )
     }
 

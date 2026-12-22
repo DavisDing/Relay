@@ -3,6 +3,12 @@ import Foundation
 /// Centralized presentation formatting. Monetary values are rounded with
 /// decimal `.plain` rounding (traditional 四舍五入) before display.
 enum RelayNumberFormatter {
+    static func creditConsumption(_ usage: CreditDashboardTotal?, hidden: Bool) -> String {
+        guard !hidden else { return "今日消耗 ••••" }
+        guard let usage, let points = usage.value else { return "今日消耗 —" }
+        return (usage.isComplete ? "今日消耗 " : "今日已记录 ") + compactDecimal(points) + " 积分"
+    }
+
     static func money(_ amount: Decimal, currency: Currency) -> String {
         "\(currency.symbol)\(decimal(amount))"
     }
