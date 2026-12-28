@@ -162,7 +162,7 @@ public struct AccountAddModalView: View {
                 Text("网关 API Key（仅本机保存）").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
                 SecureField(agent ? "可访问管理接口的 API Key" : "Bearer API Key", text: key).relayFormField().accessibilityLabel("网关 API Key")
             }
-            Text(agent ? "需允许 API Key 访问管理接口。只读整个网关的用量报表。" : "只读获取账号、积分和面板用量。")
+            Text(agent ? "需允许 API Key 访问管理接口。只读账号列表和网关用量报表。" : "只读获取账号、积分和面板用量。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }

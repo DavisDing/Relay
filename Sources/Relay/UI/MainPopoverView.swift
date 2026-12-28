@@ -8,6 +8,7 @@ public struct MainPopoverView: View {
     @AppStorage("appearanceMode") private var appearanceMode: AppearanceMode = .followSystem
     @AppStorage("homeAmountsHidden") private var homeAmountsHidden = false
     @State private var expandedSites = Set<String>()
+    @State private var expandedSections = Set<String>()
     @State private var highlightedAccountID: String?
     @State private var showSearch = false
     @State private var accountSearch = ""
@@ -71,6 +72,7 @@ public struct MainPopoverView: View {
         .preferredColorScheme(RelayVisualStyle.preferredColorScheme(for: appearanceMode))
         .onChange(of: accountSearch) { _, _ in expandMatchingSites() }
         .onChange(of: accountGroup) { _, _ in expandMatchingSites() }
+        .onChange(of: store.snapshots.map(\.fetchedAt)) { _, _ in expandMatchingSites() }
         .sheet(isPresented: $showConsumptionOverview) {
             ConsumptionOverviewView(store: store, onClose: { showConsumptionOverview = false })
         }
@@ -210,7 +212,8 @@ public struct MainPopoverView: View {
             Text("\(sites.reduce(0) { $0 + $1.matchingAccounts.count }) 个账户")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 0)
-            Text("余额 / 积分").font(.caption2).foregroundStyle(.secondary)
+            Text(sites.contains { $0.kind == .agent2api } ? "余额 / 用量" : "余额 / 积分")
+                .font(.caption2).foregroundStyle(.secondary)
             Button {
                 withAnimation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation) {
                     showSearch.toggle()
@@ -238,17 +241,20 @@ public struct MainPopoverView: View {
     }
 
     private func siteGroup(_ site: SiteAccountGroup, showAddress: Bool) -> some View {
-        let expanded = site.accounts.count > 1 && expandedSites.contains(site.id)
+        let expanded = site.expandable && expandedSites.contains(site.id)
         let title = site.kind.isGateway && site.parents.count == 1 ? site.parents[0].name
             : showAddress ? site.address : site.kind.displayName
         let usage = site.kind == .workbuddy2api ? store.creditTotal(accountIDs: site.enabledParentIDs, consumed: true) : nil
         let consumption = siteConsumption(site, usage: usage)
+        let subtitle = !site.expandable && !site.sections.isEmpty
+            ? site.sections[0].title + " · " + consumption
+            : consumption + " · \(site.accounts.count) 个账户"
         let coverage = coverageSuffix(usage)
         let (balance, fullBalance) = siteValues(site)
         return VStack(spacing: 0) {
             HStack(spacing: 3) {
                 Button {
-                    if site.accounts.count == 1, let account = site.matchingAccounts.first { onPresentDetail(account) }
+                    if !site.expandable, let account = site.matchingAccounts.first { onPresentDetail(account) }
                     else {
                         withAnimation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation) {
                             if !expandedSites.insert(site.id).inserted { expandedSites.remove(site.id) }
@@ -259,7 +265,7 @@ public struct MainPopoverView: View {
                         RelayProviderIcon(kind: site.kind, size: 28)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                            Text(consumption + " · \(site.accounts.count) 个账户")
+                            Text(subtitle)
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.9)
                         }
                         Spacer(minLength: 6)
@@ -277,21 +283,25 @@ public struct MainPopoverView: View {
                 .buttonStyle(RelayCardButtonStyle())
                 .help(site.kind.displayName + " · " + site.address + coverage)
                 .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(valueLabel(site.kind)) \(fullBalance)")
-                .accessibilityValue(site.accounts.count == 1 ? "" : expanded ? "已展开" : "已折叠")
-                .accessibilityHint(site.accounts.count == 1 ? "打开账户详情" : "展开或收起此站点的账户")
+                .accessibilityValue(!site.expandable ? "" : expanded ? "已展开" : "已折叠")
+                .accessibilityHint(!site.expandable ? "打开账户详情" : "展开或收起此站点的账户")
             }
             .contextMenu {
-                if site.kind == .workbuddy2api, site.accounts.count > 1 {
+                if site.kind.isGateway, site.expandable {
                     ForEach(site.parents) { parent in
                         Button("查看网关详情 · " + parent.name) { onPresentDetail(parent) }
                     }
                 }
-                if site.accounts.count == 1, let account = site.matchingAccounts.first { accountActions(account) }
+                if !site.expandable, let account = site.matchingAccounts.first { accountActions(account) }
             }
             if expanded {
                 Divider().padding(.leading, 46).padding(.trailing, 10).opacity(0.5)
                 VStack(spacing: 2) {
-                    ForEach(site.matchingAccounts) { account in accountRow(account) }
+                    if site.sections.isEmpty {
+                        ForEach(site.matchingAccounts) { account in accountRow(account) }
+                    } else {
+                        ForEach(site.sections) { section in gatewaySection(section, kind: site.kind) }
+                    }
                 }
                 .padding(.horizontal, 6).padding(.vertical, 5)
                 .transition(.opacity)
@@ -307,6 +317,54 @@ public struct MainPopoverView: View {
         .background {
             if expanded {
                 Color.clear.relayContentSurface()
+            }
+        }
+    }
+
+    private func gatewaySection(_ section: SiteAccountSection, kind: ProviderKind) -> some View {
+        let expanded = expandedSections.contains(section.id)
+        let isAgent = kind == .agent2api
+        let usage = isAgent ? nil : section.creditUsage
+        let warnings = section.accounts.filter { $0.status != .ok }.count
+        let consumption = isAgent ? agentRequests(section.agentUsage)
+            : RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
+        let value = isAgent ? agentTokens(section.agentUsage, compact: true)
+            : amount(section.availablePoints.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
+        let full = isAgent ? agentTokens(section.agentUsage, compact: false)
+            : amount(section.availablePoints.map { RelayNumberFormatter.decimal($0) + " 积分" } ?? "—")
+        return VStack(spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation) {
+                    if !expandedSections.insert(section.id).inserted { expandedSections.remove(section.id) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 14)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4) {
+                            Text(section.title).font(.callout.weight(.medium)).lineLimit(1)
+                            if warnings > 0 {
+                                Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+                                    .help("\(warnings) 个账户需关注")
+                            }
+                        }
+                        Text(consumption + " · \(section.accounts.count) 个账户")
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    Spacer(minLength: 2)
+                    Text(value).font(.callout.weight(.medium)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+                }
+                .padding(.horizontal, 9).padding(.vertical, 6).contentShape(Rectangle())
+            }
+            .buttonStyle(RelayCardButtonStyle())
+            .help(section.title + " · " + full + coverageSuffix(usage))
+            .accessibilityLabel("\(section.title)，\(section.accounts.count) 个账户，\(consumption)\(coverageSuffix(usage))，\(valueLabel(kind)) \(full)")
+            .accessibilityValue((expanded ? "已展开" : "已折叠") + (warnings > 0 ? "，\(warnings) 个账户需关注" : ""))
+            if expanded {
+                ForEach(section.matches) { account in accountRow(account).padding(.leading, 22) }
             }
         }
     }
@@ -354,6 +412,7 @@ public struct MainPopoverView: View {
     }
 
     private func agentUsage(_ account: AccountModel) -> Agent2APIUsage? {
+        if account.parentAccountID != nil { return account.agentToday }
         guard let id = UUID(uuidString: account.id) else { return nil }
         return store.agentUsage(for: [id])
     }
@@ -372,7 +431,9 @@ public struct MainPopoverView: View {
     private func expandMatchingSites() {
         guard !accountSearch.isEmpty || accountGroup != nil else { return }
         // Expand when the query changes, but let people collapse any result again.
-        expandedSites.formUnion(sites.filter { $0.accounts.count > 1 }.map(\.id))
+        let results = sites.filter(\.expandable)
+        expandedSites.formUnion(results.map(\.id))
+        expandedSections.formUnion(results.flatMap(\.sections).map(\.id))
     }
 
     private func accountRow(_ account: AccountModel) -> some View {

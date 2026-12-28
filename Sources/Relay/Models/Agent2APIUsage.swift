@@ -35,4 +35,47 @@ public struct Agent2APIUsage: Codable, Sendable, Equatable {
 public struct Agent2APIReport: Codable, Sendable, Equatable {
     let today: Agent2APIUsage
     let month: Agent2APIUsage
+    var members: [Agent2APIMember] = []
+    var todayAccounts: [String: Agent2APIUsage]?
+    var monthAccounts: [String: Agent2APIUsage]?
+    var todayProviders: [String: Agent2APIUsage]?
+    var directoryUnavailable = false
+
+    var valid: Bool {
+        let keys = Set(members.map(\.key))
+        return today.valid && month.valid && members.allSatisfy(\.valid) && keys.count == members.count
+            && [todayAccounts, monthAccounts].compactMap { $0 }.allSatisfy { table in
+                table.allSatisfy { keys.contains($0.key) && $0.value.valid }
+            }
+            && (todayProviders?.allSatisfy { !$0.key.isEmpty && $0.key.count <= 256 && $0.value.valid } ?? true)
+    }
+}
+
+/// An account's stable key is a gateway-scoped digest. Never store raw account
+/// IDs, complete directory records or per-request data.
+struct Agent2APIMember: Codable, Equatable, Sendable {
+    let key: String
+    let name: String
+    let provider: String
+    let providerLabel: String
+    let enabled: Bool?
+    let available: Bool?
+    let needsRelogin: Bool?
+
+    var valid: Bool {
+        Self.validKey(key) && [name, provider, providerLabel].allSatisfy {
+            !$0.isEmpty && $0.count <= 256 && $0.rangeOfCharacter(from: .controlCharacters) == nil
+        }
+    }
+
+    static func validKey(_ key: String) -> Bool {
+        key.utf8.count == 64 && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+extension DailyUsageRecord {
+    func agentUsage(uid: String?) -> Agent2APIUsage? {
+        guard let uid else { return agent2api }
+        return agentAccounts?[uid]
+    }
 }

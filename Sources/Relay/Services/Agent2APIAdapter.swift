@@ -1,6 +1,7 @@
 import Foundation
+import CryptoKit
 
-/// Only the public panel status and the aggregate management report are read.
+/// Read only public status, visible account metadata and aggregate reports.
 public struct Agent2APIAdapter: ProviderAdapter {
     public let kind: ProviderKind = .agent2api
     private let client: any HTTPClient
@@ -25,17 +26,29 @@ public struct Agent2APIAdapter: ProviderAdapter {
                               now: Date, calendar: Calendar) async throws -> ProviderSnapshot {
         guard let first = calendar.dateInterval(of: .month, for: now)?.start else { throw ProviderError.incompatibleResponse }
         let today = calendar.startOfDay(for: now)
+        let daily = try await summary(account, credential, range: "today", first: today, last: today, calendar: calendar)
         let report = try await summary(account, credential, range: "month", first: first, last: today, calendar: calendar)
-        guard let row = report.days[today] else { throw ProviderError.incompatibleResponse }
+        guard let row = daily.days[today] else { throw ProviderError.incompatibleResponse }
         let day = try row.metrics.usage()
-        let month = try report.overview.usage()
+        let month = try report.data.overview.usage()
         guard month.requests >= day.requests, month.tokens >= day.tokens else { throw ProviderError.incompatibleResponse }
         let models = try row.models(credential: credential)
+        let directory: [DirectoryEntry]?
+        do {
+            let entries: [DirectoryEntry] = try await get(account, credential: credential, directory: true)
+            directory = entries
+        } catch ProviderError.forbidden {
+            directory = nil
+        } catch ProviderError.server(statusCode: 404) {
+            directory = nil
+        }
+        let breakdown = try makeReport(account.id, credential, day: day, month: month,
+                                       daily: daily.data, monthly: report.data, directory: directory)
         var capabilities: ProviderCapabilities = [.todayUsage, .monthlyUsage, .requestCount]
         if models != nil { capabilities.insert(.modelUsage) }
         return ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
             requestCount: day.requests, modelUsages: models, capabilities: capabilities,
-            freshness: .fresh, fetchedAt: now, rate: rate, agent2api: Agent2APIReport(today: day, month: month))
+            freshness: .fresh, fetchedAt: now, rate: rate, agent2api: breakdown)
     }
 
     public func fetchDailyUsage(for account: AccountConfiguration, credential: ProviderCredential, rate: AccountRate,
@@ -45,17 +58,29 @@ public struct Agent2APIAdapter: ProviderAdapter {
               let first = calendar.date(byAdding: .day, value: 1 - days, to: today),
               let last = calendar.date(byAdding: .day, value: -1, to: today) else { return [] }
         let report = try await summary(account, credential, range: "custom", first: first, last: last, calendar: calendar)
-        return try report.days.sorted { $0.key < $1.key }.compactMap { date, row in
+        var records: [DailyUsageRecord] = []
+        for (date, row) in report.days.sorted(by: { $0.key < $1.key }) {
             let usage = try row.metrics.usage()
             // dailyTrend synthesizes zero rows even for dates outside data retention.
-            guard usage.requests > 0 || usage.tokens > 0 else { return nil }
-            return DailyUsageRecord(accountID: account.id, day: date, spend: nil,
-                modelUsages: try row.models(credential: credential), agent2api: usage)
+            guard usage.requests > 0 || usage.tokens > 0 else { continue }
+            // The accounts array covers the entire query. Only a single-day
+            // response can be associated with one point on a child's chart.
+            var accounts = report.data.accounts
+            if first != last, accounts != nil {
+                let single = try await summary(account, credential, range: "custom", first: date, last: date, calendar: calendar)
+                guard let measured = single.days[date], measured.metrics.requests == usage.requests,
+                      measured.metrics.tokens == usage.tokens else { throw ProviderError.incompatibleResponse }
+                accounts = single.data.accounts
+            }
+            let table = try accountTable(accounts, parent: account.id)
+            records.append(DailyUsageRecord(accountID: account.id, day: date, spend: nil,
+                modelUsages: try row.models(credential: credential), agent2api: usage, agentAccounts: table))
         }
+        return records
     }
 
     private func summary(_ account: AccountConfiguration, _ credential: ProviderCredential, range: String,
-                         first: Date, last: Date, calendar: Calendar) async throws -> (overview: Metrics, days: [Date: Day]) {
+                         first: Date, last: Date, calendar: Calendar) async throws -> (data: Summary, days: [Date: Day]) {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -78,13 +103,13 @@ public struct Agent2APIAdapter: ProviderAdapter {
                   first <= date, date <= last, days[date] == nil else { throw ProviderError.incompatibleResponse }
             days[date] = row
         }
-        return (data.overview, days)
+        return (data, days)
     }
 
     private func get<T: Decodable>(_ account: AccountConfiguration, credential: ProviderCredential?,
-                                   query: [URLQueryItem] = []) async throws -> T {
+                                   query: [URLQueryItem] = [], directory: Bool = false) async throws -> T {
         let origin = try ProviderURLNormalizer.gatewayOrigin(from: account.siteOrigin)
-        let path = credential == nil ? "/api/panel/status" : "/api/stats/summary"
+        let path = credential == nil ? "/api/panel/status" : directory ? "/api/accounts" : "/api/stats/summary"
         var url = origin.appendingPathComponent(path)
         if !query.isEmpty { url.append(queryItems: query) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -117,10 +142,108 @@ public struct Agent2APIAdapter: ProviderAdapter {
         let range, origin, startDate, endDate: String
         let overview: Metrics
         let dailyTrend: [Day]
+        let accounts, providers: [Breakdown]?
     }
 
-    // Model and day rows carry metrics at the same level. Never decode source
-    // identities, client IPs, key labels or account metadata from the report.
+    private struct DirectoryEntry: Decodable {
+        let id: String
+        let displayName, name, nickname, provider: String?
+        let enabled, available, needsRelogin: Bool?
+    }
+
+    private struct Breakdown: Decodable {
+        let id: String
+        let label, provider, providerLabel: String?
+        let requests, totalTokens: Int64
+        let success, unpricedRequests: Int64?
+        let costUsd: Decimal?
+
+        func usage() throws -> Agent2APIUsage {
+            try Metrics(requests: requests, tokens: totalTokens, success: success, unpricedRequests: unpricedRequests,
+                        cacheRate: nil, costUsd: costUsd).usage()
+        }
+    }
+
+    private func digest(_ id: String, parent: UUID) -> String {
+        SHA256.hash(data: Data((parent.uuidString + ":" + id).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func accountTable(_ rows: [Breakdown]?, parent: UUID) throws -> [String: Agent2APIUsage]? {
+        guard let rows else { return nil }
+        var table: [String: Agent2APIUsage] = [:]
+        for row in rows where !row.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let key = digest(row.id, parent: parent)
+            guard table[key] == nil else { throw ProviderError.incompatibleResponse }
+            table[key] = try row.usage()
+        }
+        return table
+    }
+
+    private func makeReport(_ parent: UUID, _ credential: ProviderCredential, day: Agent2APIUsage,
+                            month: Agent2APIUsage, daily: Summary, monthly: Summary,
+                            directory: [DirectoryEntry]?) throws -> Agent2APIReport {
+        let secret = credential.secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        func safe(_ value: String?) -> String? {
+            guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty, text.count <= 256, !text.contains(secret),
+                  text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            return text
+        }
+        var report = Agent2APIReport(today: day, month: month)
+        report.directoryUnavailable = directory == nil
+        report.todayAccounts = try accountTable(daily.accounts, parent: parent)
+        report.monthAccounts = try accountTable(monthly.accounts, parent: parent)
+        var labels: [String: String] = [:]
+        for row in monthly.providers ?? [] {
+            if let id = safe(row.id) { labels[id] = safe(row.label) }
+        }
+        if let providers = daily.providers {
+            var totals: [String: Agent2APIUsage] = [:]
+            for row in providers {
+                guard let id = safe(row.id) else { continue }
+                guard totals[id] == nil else { throw ProviderError.incompatibleResponse }
+                totals[id] = try row.usage()
+                labels[id] = safe(row.label) ?? labels[id]
+            }
+            report.todayProviders = totals
+        }
+        var entries: [String: DirectoryEntry] = [:]
+        var ids: [String] = []
+        for entry in directory ?? [] {
+            guard !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  entries[entry.id] == nil else { throw ProviderError.incompatibleResponse }
+            entries[entry.id] = entry
+            ids.append(entry.id)
+        }
+        var activity: [String: Breakdown] = [:]
+        for row in (daily.accounts ?? []) + (monthly.accounts ?? []) {
+            guard !row.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, activity[row.id] == nil else { continue }
+            // Only use report identities as a directory when the list is
+            // unavailable. Removed accounts may still contribute to totals.
+            if directory == nil { ids.append(row.id) }
+            activity[row.id] = row
+        }
+        report.members = ids.map { id in
+            let entry = entries[id], row = activity[id]
+            let key = digest(id, parent: parent)
+            let provider = safe(entry?.provider) ?? safe(row?.provider) ?? "unknown"
+            let title = labels[provider] ?? (provider == row?.provider ? safe(row?.providerLabel) : nil)
+                ?? (provider == "unknown" ? "未知渠道" : provider)
+            let name = [entry?.displayName, entry?.nickname, entry?.name, row?.label]
+                .compactMap { safe($0) }.first { $0 != id } ?? "账号 " + String(key.prefix(6))
+            return Agent2APIMember(key: key, name: name, provider: provider, providerLabel: title,
+                enabled: entry?.enabled, available: entry?.available, needsRelogin: entry?.needsRelogin)
+        }
+        if directory != nil {
+            let visible = Set(report.members.map(\.key))
+            report.todayAccounts = report.todayAccounts?.filter { visible.contains($0.key) }
+            report.monthAccounts = report.monthAccounts?.filter { visible.contains($0.key) }
+        }
+        guard report.valid else { throw ProviderError.incompatibleResponse }
+        return report
+    }
+
+    // The model and daily rows use tokens, while group rows use totalTokens.
     private struct Metrics: Decodable {
         let requests, tokens: Int64
         let success, unpricedRequests: Int64?

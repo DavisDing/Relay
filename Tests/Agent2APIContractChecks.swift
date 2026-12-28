@@ -6,7 +6,7 @@ private struct AgentCheckError: Error, CustomStringConvertible {
 }
 
 private actor AgentFixture: HTTPClient {
-    enum Mode { case normal, empty, wrongDate, wrongOrigin, duplicate, invalid, status(Int), wrongPanel }
+    enum Mode { case normal, empty, wrongDate, wrongOrigin, duplicate, invalid, status(Int), wrongPanel, deniedList, duplicateMember }
     private var mode = Mode.normal
     private(set) var requests: [URLRequest] = []
     func set(_ mode: Mode) { self.mode = mode }
@@ -25,6 +25,17 @@ private actor AgentFixture: HTTPClient {
             if case .wrongPanel = mode { return response("<html>login</html>") }
             return response(#"{"success":true,"data":{"registered":true,"version":"fixture"}}"#)
         }
+        if url.path == "/api/accounts", key == "fixture-key", url.query == nil {
+            if case .deniedList = mode { return response("denied", status: 403) }
+            if case .duplicateMember = mode { return response(#"{"success":true,"data":[{"id":"x"},{"id":"x"}]}"#) }
+            if case .empty = mode { return response(#"{"success":true,"data":[]}"#) }
+            return response(#"""
+            {"success":true,"data":[
+            {"id":"private-A","displayName":"Alpha","provider":"qoder","enabled":true,"email":"private-mail"},
+            {"id":"private-B","displayName":"Beta","provider":"qoder","needsRelogin":true},
+            {"id":"private-C","displayName":"Idle","provider":"trae","enabled":false}]}
+            """#)
+        }
         guard url.path == "/api/stats/summary", key == "fixture-key",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
             throw AgentCheckError("Wrong authenticated endpoint or key")
@@ -34,14 +45,14 @@ private actor AgentFixture: HTTPClient {
         if query == ["range":"today", "view":"requestCount"] {
             return response(#"{"success":true,"data":{"range":"today","overview":{"requests":3}}}"#)
         }
-        guard query["origin"] == "gateway", let range = query["range"], ["month", "custom"].contains(range)
+        guard query["origin"] == "gateway", let range = query["range"], ["today", "month", "custom"].contains(range)
         else { throw AgentCheckError("Report scope") }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd"
         let end = query["endDate"] ?? formatter.string(from: Date())
-        let start = query["startDate"] ?? String(end.prefix(8)) + "01"
+        let start = query["startDate"] ?? (range == "today" ? end : String(end.prefix(8)) + "01")
         var origin = "gateway"
         var date = end
         let metrics = #""requests":3,"tokens":400,"success":2,"costUsd":1.25,"unpricedRequests":1,"cacheRate":0.25"#
@@ -61,9 +72,16 @@ private actor AgentFixture: HTTPClient {
         if range == "custom", start != end {
             rows += ",{\"date\":\"\(start)\",\"requests\":0,\"tokens\":0,\"models\":[]}"
         }
+        let alphaTokens = range == "today" ? 100 : range == "month" ? 300 : start == end ? 200 : 350
+        var breakdown = """
+        "providers":[{"id":"qoder","label":"Qoder","requests":3,"totalTokens":400}],
+        "accounts":[{"id":"private-A","provider":"qoder","label":"Alpha","requests":1,"totalTokens":\(alphaTokens)},
+        {"id":"private-B","provider":"qoder","label":"Beta","requests":2,"totalTokens":\(400 - alphaTokens)}],
+        """
+        if case .empty = mode { breakdown = #""providers":[],"accounts":[],"# }
         return response("""
         {"success":true,"data":{"range":"\(range)","origin":"\(origin)","startDate":"\(start)","endDate":"\(date)",
-        "overview":{\(metrics)},"dailyTrend":[\(rows)],"apiKeys":[{"label":"private-label"}],"clientIps":["private-ip"]}}
+        \(breakdown)"overview":{\(metrics)},"dailyTrend":[\(rows)],"apiKeys":[{"label":"private-label"}],"clientIps":["private-ip"]}}
         """)
     }
 }
@@ -124,7 +142,25 @@ enum Agent2APIContractChecks {
         store.updateTemporalPresentation(at: snapshot.fetchedAt)
         try check(store.agentUsage(for: [account.id])?.requests == 3 && store.todaySpendTotalCNY.value == nil &&
                   store.accountDetail(for: account.id.uuidString)?.spendPoints.map(\.amount) == [400,400], "Dashboard projection")
+        let children = store.dashboardAccounts
+        guard let alpha = children.first(where: { $0.name == "Alpha" }), let uid = alpha.externalID,
+              let idle = children.first(where: { $0.name == "Idle" }) else { throw AgentCheckError("Directory membership") }
+        try check(children.count == 3 && alpha.parentAccountID == account.id && alpha.agentToday?.tokens == 100
+                  && report.monthAccounts?[uid]?.tokens == 300 && idle.agentToday == nil && idle.disabled,
+                  "Independent day/month readings and idle accounts")
+        let detail = store.accountDetail(for: alpha.id)
+        try check(detail?.spendPoints.map(\.amount) == [200, 100] && detail?.modelUsages.isEmpty == true
+                  && !alpha.showsModelUsage && store.accountDetail(for: idle.id)?.spendPoints.isEmpty == true,
+                  "Child history never falls back to gateway or multi-day aggregates")
+        let site = SiteAccountGroup.groups(parents: store.accounts, dashboardAccounts: children,
+            configurations: store.accountConfigurations, query: "Alpha").first
+        let section = site?.sections.first
+        try check(site?.accounts.count == 3 && section?.title == "Qoder" && section?.matches.count == 1
+                  && section?.accounts.count == 2 && section?.agentUsage?.tokens == 400 && site?.warningCount == 2,
+                  "Search preserves full channel and site totals")
         store.updateTemporalPresentation(at: snapshot.fetchedAt.addingTimeInterval(86400))
+        try check(store.dashboardAccounts.allSatisfy { $0.agentToday == nil && $0.agentChannelToday == nil },
+                  "Previous day is not shown as live usage")
         try check(store.agentUsage(for: [account.id]) == nil, "Stale day")
         let coordinator = RefreshCoordinator(repository: reopened, credentialStore: credentials, adapters: registry,
                                              calendar: calendar, maxRetryCount: 0)
@@ -135,11 +171,18 @@ enum Agent2APIContractChecks {
         }
         try check(coordinator.historyBackfillStates[account.id]?.availableDays == 1, "Batch history")
         let calls = await client.requests
-        try check(calls.count == 6 && calls.last?.url?.query?.contains("range=custom") == true, "One request per date range")
+        try check(calls.count == 10 && calls.filter { $0.url?.path == "/api/accounts" }.count == 1 &&
+                  calls.filter { $0.url?.query?.contains("range=custom") == true }.count == 4,
+                  "One directory read, plus one range and one active-day read per history query")
         let original = calls[3]
         var proposed = original
         proposed.url = URL(string: "http://127.0.0.1:3065/api/accounts/export")!
         try check(ProviderRedirectPolicy.redirectedRequest(original: original, proposed: proposed) == nil, "Redirect to other route")
+        guard let directoryCall = calls.first(where: { $0.url?.path == "/api/accounts" }) else {
+            throw AgentCheckError("Missing directory request")
+        }
+        try check(ProviderRedirectPolicy.redirectedRequest(original: directoryCall, proposed: proposed) == nil,
+                  "Directory request may not redirect to export")
         proposed.url = URL(string: "http://127.0.0.1:3065/api/stats/summary?range=all")!
         try check(ProviderRedirectPolicy.redirectedRequest(original: original, proposed: proposed) == nil, "Redirect to other query")
         for target in ["http://gateway.invalid", "https://user@gateway.invalid"] {
@@ -154,7 +197,7 @@ enum Agent2APIContractChecks {
             throw AgentCheckError("Sent old key to new site")
         } catch AccountServiceError.missingRequiredFields {}
         try check(await client.requests.count == calls.count, "Site edit leaked a request")
-        for mode in [AgentFixture.Mode.wrongDate, .wrongOrigin, .duplicate, .invalid, .status(401), .status(403)] {
+        for mode in [AgentFixture.Mode.wrongDate, .wrongOrigin, .duplicate, .invalid, .duplicateMember, .status(401), .status(403)] {
             await client.set(mode)
             let result = await coordinator.refreshAll()
             let expected: ProviderError
@@ -166,6 +209,10 @@ enum Agent2APIContractChecks {
             try check(result.first?.error == expected, "Unexpected report error")
             try check(try reopened.snapshot(accountID: account.id) == snapshot, "Failed refresh erased cached report")
         }
+        await client.set(.deniedList)
+        let restricted = await coordinator.refreshAll().first?.snapshot?.agent2api
+        try check(restricted?.directoryUnavailable == true && restricted?.members.count == 2 &&
+                  restricted?.members.first?.key == uid, "Restricted directory retains measured accounts and stable IDs")
         await client.set(.empty)
         let zero = await coordinator.refreshAll().first?.snapshot
         try check(zero?.agent2api?.today.estimatedUSD == 0 && zero?.modelUsages == [], "Explicit zero")

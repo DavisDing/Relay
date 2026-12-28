@@ -188,7 +188,7 @@ public struct AccountDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(account.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     .help(account.name)
-                let identity = account.kind.displayName + " · " + SiteAccountGroup.displayAddress(for: account)
+                let identity = [account.kind.displayName, account.agentMember?.providerLabel, SiteAccountGroup.displayAddress(for: account)].compactMap { $0 }.joined(separator: " · ")
                 Text(identity).font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(identity)
             }
@@ -233,13 +233,15 @@ public struct AccountDetailView: View {
     private var selectedAgentUsage: Agent2APIUsage? {
         guard account.kind == .agent2api, let id = historyAccountID else { return nil }
         return historyRecords?.filter { $0.accountID == id && historyCalendar.isDate($0.day, inSameDayAs: selectedModelDate) }
-            .max { $0.updatedAt < $1.updatedAt }?.agent2api
+            .max { $0.updatedAt < $1.updatedAt }?.agentUsage(uid: account.externalID)
     }
 
     private var agentDetails: some View {
         let day = selectedAgentUsage
-        let month = budgetSnapshot.flatMap {
-            historyCalendar.isDate($0.fetchedAt, equalTo: presentationDate, toGranularity: .month) ? $0.agent2api?.month : nil
+        let month = budgetSnapshot.flatMap { snapshot -> Agent2APIUsage? in
+            guard historyCalendar.isDate(snapshot.fetchedAt, equalTo: presentationDate, toGranularity: .month) else { return nil }
+            if let uid = account.externalID { return snapshot.agent2api?.monthAccounts?[uid] }
+            return snapshot.agent2api?.month
         }
         return HStack(spacing: 12) {
             agentMetrics(selectedModelDateLabel, usage: day)
@@ -516,7 +518,7 @@ public struct AccountDetailView: View {
         if account.kind == .agent2api {
             let count = displayedHistoryPoints.count
             if count < 7 {
-                Text("网关用量 \(count)/7 天 · 缺失日期为未知").font(.system(size: 9)).foregroundStyle(.secondary)
+                Text((account.parentAccountID == nil ? "网关用量 " : "账号用量 ") + "\(count)/7 天 · 缺失日期为未知").font(.system(size: 9)).foregroundStyle(.secondary)
             }
         } else if let historyRecords, let id = historyAccountID {
             let coverage = HistoryCoverage.calculate(records: historyRecords, accountID: id,

@@ -135,7 +135,8 @@ extension ProviderSnapshot {
                                     workBuddy: window, updatedAt: fetchedAt)
         }
         return DailyUsageRecord(accountID: accountID, day: calendar.startOfDay(for: fetchedAt),
-                                spend: todaySpend, modelUsages: modelUsages, agent2api: agent2api?.today, updatedAt: fetchedAt)
+                                spend: todaySpend, modelUsages: modelUsages, agent2api: agent2api?.today,
+                                agentAccounts: agent2api?.todayAccounts, updatedAt: fetchedAt)
     }
 }
 
@@ -155,7 +156,7 @@ extension RelaySyncData {
         }
         for snapshot in snapshots {
             if agents.contains(snapshot.accountID) {
-                guard let report = snapshot.agent2api, report.today.valid, report.month.valid,
+                guard let report = snapshot.agent2api, report.valid,
                       snapshot.requestCount == report.today.requests, snapshot.balance == nil,
                       snapshot.todaySpend == nil, snapshot.monthSpend == nil, snapshot.creditMetrics == nil,
                       snapshot.subAccounts == nil, snapshot.rate.nativeCurrency == .usd,
@@ -177,8 +178,9 @@ extension RelaySyncData {
             if agents.contains(record.accountID) {
                 guard record.agent2api?.valid == true, record.spend == nil,
                       Agent2APIUsage.validModels(record.modelUsages),
+                      record.agentAccounts?.allSatisfy({ Agent2APIMember.validKey($0.key) && $0.value.valid }) ?? true,
                       record.id == "\(record.accountID.uuidString)-\(Int(record.day.timeIntervalSince1970))" else { return false }
-            } else if record.agent2api != nil { return false }
+            } else if record.agent2api != nil || record.agentAccounts != nil { return false }
             if gateways.contains(record.accountID) {
                 guard let window = record.workBuddy, window.valid, window.from == record.day,
                       window.to.timeIntervalSince(window.from) < 26 * 3600,

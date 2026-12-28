@@ -160,7 +160,13 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 依据 [上游服务端](https://github.com/aimod-cc/Agent2API/tree/ea45a84f8f46a11a1811a8cfd66745136d0041ec/desktop-tauri/src-tauri/server/src/server) 的 `http.rs`、`api/{panel,stats_api}.rs` 和 `request_stats/{aggregate,report,source_report}.rs`。测活及新凭据验证先匿名 GET `/api/panel/status`，再以 `X-API-Key` 读取 `/api/stats/summary`。用 `view=requestCount` 轻量验证权限，展示和保存的报表固定 `origin=gateway` 排除本机直连。只允许同源、同路径和相同查询的 GET。地址只保留 origin，远端要求 HTTPS。换站须重新填写 Key。
 
-常规刷新一次读取 `range=month` 的 overview 和 dailyTrend，按网关返回的公历日期核对本机日界，日期不符拒绝写入。历史用 custom 闭区间批量查询前 6/29 日，跳过上游为缺日填充的无请求空行，跨日复查昨日。按日保留请求、成功数、Token、缓存比率、未知价格请求数及估算费用，模型使用日桶。独立可选网关字段随现有快照和日记录提交，旧供应商无需迁移。禁止把估算写入实际日/月消费。仅完整定价时显示对应估算。首页同站多个 Key 取最近有效网关报表，不相加。不读取对话、请求日志、账号导出或浏览器会话。报表取所选日的模型、总 Token、请求、百万 Token 估算和当日估算，缓存占比仅在日/月摘要展示。真实网关及图形验收为 `NOT_EXECUTED`。
+常规刷新分别读取今日和本月报表，按网关返回的公历日期核对本机日界，日期不符拒绝写入。历史用 custom 闭区间批量查询前 6/29 日，有账号维度时对有活动的日期再按单日读取账号用量，跳过上游为缺日填充的无请求空行，跨日复查昨日。按日保留请求、成功数、Token、缓存比率、未知价格请求数及估算费用，模型使用日桶。独立可选网关字段随现有快照和日记录提交，旧供应商无需迁移。禁止把估算写入实际日/月消费。仅完整定价时显示对应估算。首页同站多个 Key 取最近有效网关报表，不相加。不读取对话、请求日志、账号导出或浏览器会话。报表取所选日的模型、总 Token、请求、百万 Token 估算和当日估算，缓存占比仅在日/月摘要展示。真实网关及图形验收为 `NOT_EXECUTED`。
+
+### 首页可选中间层（AC-041）
+
+- SiteAccountGroup 保留站点完整成员与匹配成员。Pipio、DeepSeek 不产生中间层。同一网关多个配置只展示最近启用快照的内部账号。SiteAccountSection 按渠道 ID 或区域标识组织完整成员，并单独保存搜索结果。折叠状态只属于首页，手工分组仍继承父配置。
+- workbuddy2api 的 cn、global 分别显示国内、国际，其余归入未知区域。区域可用积分要求所有成员有读数。消耗只合计已测样本，覆盖不足时标记“今日已记录”。网关总量仍取原始网关汇总。
+- Agent2API 以 GET /api/accounts 补齐无活动账号，目录被拒绝或缺少路由时提示并展示报表可识别的账号。只保存展示名、渠道、必要状态及父 UUID 与上游账号 ID 的 SHA-256 摘要。详情按摘要解析，不依赖展示名。今日渠道来自今日 providers，子账号来自对应区间 accounts，独立解析 totalTokens。缺失不从网关分摊。日记录只增加账号摘要到用量的映射。模型仍由网关独占。
 
 ### workbuddy2api-panel 账户与用量（IMPLEMENTED）
 

@@ -370,7 +370,7 @@ public final class RefreshCoordinator {
                         guard let spend = record.spend, !spend.amount.isNaN, spend.amount >= 0 else { continue }
                     }
                     let normalized = DailyUsageRecord(accountID: account.id, day: day, spend: record.spend,
-                        modelUsages: record.modelUsages, agent2api: record.agent2api, updatedAt: clock.now())
+                        modelUsages: record.modelUsages, agent2api: record.agent2api, agentAccounts: record.agentAccounts, updatedAt: clock.now())
                     records[normalized.id] = normalized
                 }
                 state.processedDays = days - 1; state.availableDays = records.count

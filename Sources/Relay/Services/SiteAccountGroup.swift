@@ -1,5 +1,45 @@
 import Foundation
 
+/// Whole membership is kept separately from filtered rows so searches never
+/// change a region's credit balance or the channel's measured traffic.
+struct SiteAccountSection: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let accounts: [AccountModel]
+    let matches: [AccountModel]
+
+    var agentUsage: Agent2APIUsage? { accounts.first?.agentChannelToday }
+
+    var availablePoints: Decimal? {
+        let values = accounts.compactMap(\.availablePoints)
+        guard values.count == accounts.count else { return nil }
+        let total = values.reduce(Decimal.zero, +)
+        return total.isNaN ? nil : total
+    }
+
+    var creditUsage: CreditDashboardTotal? {
+        let samples = accounts.compactMap(\.todayCreditUsage)
+        let values = samples.compactMap(\.value)
+        guard !values.isEmpty else { return nil }
+        let total = values.reduce(Decimal.zero, +)
+        guard !total.isNaN else { return nil }
+        let complete = values.count == accounts.count && samples.allSatisfy(\.isComplete)
+        return CreditDashboardTotal(value: total, isComplete: complete,
+            coverageNote: complete ? nil : "区域积分样本不完整")
+    }
+
+    static func descriptor(_ account: AccountModel) -> (key: String, title: String)? {
+        guard account.parentAccountID != nil else { return nil }
+        if let member = account.agentMember { return (member.provider, member.providerLabel) }
+        guard account.kind == .workbuddy2api else { return nil }
+        switch account.panelInfo?.realm?.lowercased() {
+        case "cn": return ("cn", "国内")
+        case "global": return ("global", "国际")
+        default: return ("unknown", "未知区域")
+        }
+    }
+}
+
 /// Presentation only: membership follows the provider and canonical origin, never
 /// a display name. Paths, queries and credentials are not part of site identity.
 public struct SiteAccountGroup: Identifiable, Sendable {
@@ -9,6 +49,9 @@ public struct SiteAccountGroup: Identifiable, Sendable {
     public let parents: [AccountModel]
     public let accounts: [AccountModel]
     public let matchingAccounts: [AccountModel]
+
+    let sections: [SiteAccountSection]
+    var expandable: Bool { accounts.count > 1 }
 
     public var enabledParentIDs: Set<UUID> {
         Set(parents.filter { $0.isEnabled }.compactMap { UUID(uuidString: $0.id) })
@@ -31,17 +74,46 @@ public struct SiteAccountGroup: Identifiable, Sendable {
         }
         return order.compactMap { key in
             guard let members = buckets[key], let first = members.first else { return nil }
-            let rows = members.flatMap { parent -> [AccountModel] in
-                guard parent.kind == .workbuddy2api, let id = UUID(uuidString: parent.id) else { return [parent] }
-                let children = dashboardAccounts.filter { $0.parentAccountID == id }
-                // Missing/empty gateway data must leave a visible route to diagnostics,
-                // refresh and editing instead of making that site disappear.
-                return children.isEmpty ? [parent] : children
+            // Multiple keys for the same gateway represent one pool. Choose
+            // one complete snapshot rather than combining children from keys.
+            var rows = members
+            if first.kind.isGateway {
+                let enabled = members.filter(\.isEnabled)
+                let latest = enabled.max { ($0.lastUpdated ?? .distantPast) < ($1.lastUpdated ?? .distantPast) }
+                if let latest, let id = UUID(uuidString: latest.id) {
+                    let children = dashboardAccounts.filter { $0.parentAccountID == id }
+                    if !children.isEmpty { rows = children }
+                }
             }
-            let matches = AccountOrganizationService.filtered(rows, configurations: configurations, query: query, group: group)
+            var sections: [SiteAccountSection] = []
+            let matches: [AccountModel]
+            if let row = rows.first, row.parentAccountID != nil {
+                let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                let buckets = Dictionary(grouping: rows) { SiteAccountSection.descriptor($0)?.key ?? "unknown" }
+                let parentMatch = members.contains {
+                    AccountOrganizationService.matches($0, configurations: configurations, query: term, group: group)
+                }
+                let inGroup = members.contains {
+                    AccountOrganizationService.matches($0, configurations: configurations, query: "", group: group)
+                }
+                guard inGroup else { return nil }
+                for code in buckets.keys.sorted() {
+                    guard let children = buckets[code], let child = children.first,
+                          let info = SiteAccountSection.descriptor(child) else { continue }
+                    let showAll = parentMatch || info.title.localizedCaseInsensitiveContains(term)
+                        || code.localizedCaseInsensitiveContains(term)
+                    let filtered = showAll ? children : children.filter { $0.name.localizedCaseInsensitiveContains(term) }
+                    guard !filtered.isEmpty else { continue }
+                    sections.append(SiteAccountSection(id: key + "|" + code, title: info.title,
+                                                       accounts: children, matches: filtered))
+                }
+                matches = sections.flatMap(\.matches)
+            } else {
+                matches = AccountOrganizationService.filtered(rows, configurations: configurations, query: query, group: group)
+            }
             guard !matches.isEmpty else { return nil }
             return SiteAccountGroup(id: key, kind: first.kind, address: displayAddress(for: first),
-                                    parents: members, accounts: rows, matchingAccounts: matches)
+                                    parents: members, accounts: rows, matchingAccounts: matches, sections: sections)
         }
     }
 

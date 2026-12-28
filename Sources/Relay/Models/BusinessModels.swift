@@ -522,10 +522,11 @@ public struct DailyUsageRecord: Codable, Sendable, Equatable, Identifiable {
     public let modelUsages: [ModelUsageSummary]?
     public let workBuddy: WorkBuddyWindow?
     public let agent2api: Agent2APIUsage?
+    public let agentAccounts: [String: Agent2APIUsage]?
     public let updatedAt: Date
 
     public init(accountID: UUID, day: Date, spend: MoneyValue?, modelUsages: [ModelUsageSummary]? = nil, workBuddy: WorkBuddyWindow? = nil,
-                agent2api: Agent2APIUsage? = nil, updatedAt: Date = Date()) {
+                agent2api: Agent2APIUsage? = nil, agentAccounts: [String: Agent2APIUsage]? = nil, updatedAt: Date = Date()) {
         self.id = "\(accountID.uuidString)-\(Int(day.timeIntervalSince1970))"
         self.accountID = accountID
         self.day = day
@@ -533,6 +534,7 @@ public struct DailyUsageRecord: Codable, Sendable, Equatable, Identifiable {
         self.modelUsages = modelUsages
         self.workBuddy = workBuddy
         self.agent2api = agent2api
+        self.agentAccounts = agentAccounts
         self.updatedAt = updatedAt
     }
 }

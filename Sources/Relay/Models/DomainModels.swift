@@ -63,7 +63,10 @@ public struct AccountModel: Identifiable, Sendable {
     public var availablePoints: Decimal?
     public var todayCreditUsage: CreditDashboardTotal?
     public var consumedPointsToday: Decimal? { todayCreditUsage?.value }
-    var showsModelUsage: Bool { kind != .workbuddy2api || parentAccountID == nil }
+    var showsModelUsage: Bool { !kind.isGateway || parentAccountID == nil }
+    var agentMember: Agent2APIMember?
+    var agentToday: Agent2APIUsage?
+    var agentChannelToday: Agent2APIUsage?
     public var earnedPointsToday: Decimal?
     public var parentAccountID: UUID?
     public var externalID: String?

@@ -705,6 +705,12 @@ public final class RelayStore: ObservableObject {
         let account: AccountModel
         if let parent = accounts.first(where: { $0.id == accountID }) {
             account = parent
+        } else if let prefix = accountID.split(separator: ":").first,
+                  let id = UUID(uuidString: String(prefix)),
+                  let parent = accounts.first(where: { $0.id == id.uuidString && $0.kind == .agent2api }),
+                  let snapshot = detailSnapshots.first(where: { $0.accountID == id }),
+                  let member = snapshot.agent2api?.members.first(where: { parent.id + ":" + $0.key == accountID }) {
+            account = makeAgentMember(member, parent: parent, snapshot: snapshot)
         } else {
             guard let snapshot = detailSnapshots.first(where: { $0.subAccounts?.contains(where: { $0.id == accountID }) == true }),
                   let parent = accounts.first(where: { $0.id == snapshot.accountID.uuidString }),
@@ -797,17 +803,40 @@ public final class RelayStore: ObservableObject {
     }
 
     /// Home projection: gateway configurations remain editable in settings, while
-    /// internal gateway accounts are the visible second-level accounts.
+    /// the dashboard groups the read-only internal accounts by region or channel.
     public var dashboardAccounts: [AccountModel] {
         accounts.flatMap { parent -> [AccountModel] in
             guard !parent.isHidden else { return [] }
-            guard parent.kind == .workbuddy2api else { return [parent] }
+            guard parent.kind.isGateway else { return [parent] }
             guard let id = UUID(uuidString: parent.id),
                   let snapshot = snapshots.first(where: { $0.accountID == id }) else { return [] }
+            if let report = snapshot.agent2api {
+                return report.members.isEmpty ? [parent] : report.members.map {
+                    makeAgentMember($0, parent: parent, snapshot: snapshot)
+                }
+            }
             return (snapshot.subAccounts ?? []).map { child in
                 makeSubAccountModel(child, parent: parent, snapshot: snapshot)
             }
         }
+    }
+
+    private func makeAgentMember(_ member: Agent2APIMember, parent: AccountModel, snapshot: ProviderSnapshot) -> AccountModel {
+        var model = AccountModel(id: parent.id + ":" + member.key, name: member.name, kind: .agent2api,
+            baseURL: parent.baseURL, balance: nil, currency: .usd, status: parent.status,
+            lastUpdated: snapshot.fetchedAt, isEnabled: parent.isEnabled, parentAccountID: snapshot.accountID,
+            externalID: member.key, disabled: member.enabled == false)
+        model.agentMember = member
+        if case .error = parent.status { return model }
+        if member.needsRelogin == true { model.status = .error("需要重新登录") }
+        else if member.enabled == false { model.status = .warning("已停用") }
+        else if member.available == false { model.status = .warning("账号不可用") }
+        if parent.isEnabled, snapshot.isCurrent(at: presentationDate, maximumAge: maximumSnapshotAge),
+           calendar.isDate(snapshot.fetchedAt, inSameDayAs: presentationDate) {
+            model.agentToday = snapshot.agent2api?.todayAccounts?[member.key]
+            model.agentChannelToday = snapshot.agent2api?.todayProviders?[member.provider]
+        }
+        return model
     }
 
     private func makeSubAccountModel(_ child: ProviderSubAccountSnapshot, parent: AccountModel, snapshot: ProviderSnapshot) -> AccountModel {
@@ -839,11 +868,15 @@ public final class RelayStore: ObservableObject {
     }
 
     public var gatewayNotices: [String] {
-        accounts.filter { $0.kind == .workbuddy2api && !$0.isHidden }.compactMap { gateway in
+        accounts.filter { $0.kind.isGateway && !$0.isHidden && $0.isEnabled }.compactMap { gateway in
             if let error = accountErrors[gateway.id] { return "\(gateway.name)：\(error)" }
             guard let id = UUID(uuidString: gateway.id),
                   let snapshot = snapshots.first(where: { $0.accountID == id }) else {
                 return "\(gateway.name)：尚未同步内部账号"
+            }
+            if let report = snapshot.agent2api {
+                if report.directoryUnavailable { return "\(gateway.name)：账号列表不可用，仅显示报表中的账号" }
+                return report.members.isEmpty ? "\(gateway.name)：暂无内部账号" : nil
             }
             return snapshot.subAccounts?.isEmpty == true ? "\(gateway.name)：暂无内部账号" : nil
         }

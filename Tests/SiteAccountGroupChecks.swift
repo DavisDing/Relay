@@ -53,6 +53,37 @@ enum SiteAccountGroupChecks {
                   "Gateway children stay with their origin and preserve failure status")
         try check(gwGroups[1].accounts.map(\.id) == [gateway2.id], "Gateways with unavailable or empty children remain reachable")
 
+        try check(groups.allSatisfy { $0.sections.isEmpty } && groups[0].expandable,
+                  "Direct providers have no artificial intermediate layer")
+        try check(gwGroups[0].sections.first?.title == "未知区域" && !gwGroups[0].expandable,
+                  "A single account opens directly and is never assumed domestic")
+        func panel(_ name: String, _ realm: String, _ credits: Decimal?) -> AccountModel {
+            var row = model(name, gateway.baseURL, kind: .workbuddy2api, parent: UUID(uuidString: gateway.id))
+            row.panelInfo = WorkBuddyAccountInfo(realm: realm, authState: "ok", total: nil, expiry: nil, expiring: nil,
+                accessExpires: nil, capped: false, reserveBlocked: false, dailySpent: nil, dailyLimit: nil)
+            row.availablePoints = credits
+            return row
+        }
+        var alpha = panel("Alpha", "cn", 120)
+        alpha.todayCreditUsage = CreditDashboardTotal(value: 3, isComplete: true)
+        let panelRows = [alpha, panel("Beta", "cn", 80), panel("Gamma", "global", nil)]
+        let regions = SiteAccountGroup.groups(parents: [gateway], dashboardAccounts: panelRows, configurations: [])
+        try check(regions.first?.sections.map(\.title) == ["国内", "国际"] &&
+                  regions.first?.sections.last?.availablePoints == nil, "Split regions and preserve unknown credits")
+        let domestic = SiteAccountGroup.groups(parents: [gateway], dashboardAccounts: panelRows,
+            configurations: [], query: "Alpha").first?.sections.first
+        try check(domestic?.matches.count == 1 && domestic?.availablePoints == 200 &&
+                  domestic?.creditUsage?.value == 3 && domestic?.creditUsage?.isComplete == false,
+                  "Filtering never changes region balances or partial sample coverage")
+        var secondKey = model("Other key", gateway.baseURL, kind: .workbuddy2api)
+        secondKey.lastUpdated = .distantPast
+        var duplicate = alpha
+        duplicate.parentAccountID = UUID(uuidString: secondKey.id)
+        let samePool = SiteAccountGroup.groups(parents: [gateway, secondKey], dashboardAccounts: panelRows + [duplicate],
+                                               configurations: [], query: "国内")
+        try check(samePool.first?.matchingAccounts.count == 2 && samePool.first?.accounts.count == 3 &&
+                  samePool.first?.sections.first?.availablePoints == 200, "One gateway pool per origin, region search")
+
         try providerCalendarTrend()
 
         // Exercise the actual store projection and aggregation used by the home UI.

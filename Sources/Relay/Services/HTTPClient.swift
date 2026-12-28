@@ -18,7 +18,7 @@ enum ProviderRedirectPolicy {
         else { return nil }
         // The panel key also authorizes management endpoints. A same-origin
         // redirect must not expand this read-only request's scope.
-        if ["/healthz", "/status", "/panel/api/usage", "/api/panel/status", "/api/stats/summary"].contains(a.path) {
+        if ["/healthz", "/status", "/panel/api/usage", "/api/panel/status", "/api/stats/summary", "/api/accounts"].contains(a.path) {
             guard a.percentEncodedPath == b.percentEncodedPath,
                   a.percentEncodedQuery == b.percentEncodedQuery else { return nil }
         }
