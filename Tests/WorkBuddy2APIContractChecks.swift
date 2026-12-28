@@ -141,7 +141,7 @@ enum WorkBuddy2APIContractChecks {
             throw WorkBuddyCheckFailure(description: "Duplicate status UID accepted")
         } catch ProviderError.incompatibleResponse {}
         var saved = account
-        saved.siteOrigin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        saved.siteOrigin = try ProviderURLNormalizer.gatewayOrigin(from: account.siteOrigin)
         try await verifyMonthlyCoverage(account: saved, rate: rate, calendar: calendar, now: now)
         try await verifyBackfill(account: saved, current: current, calendar: calendar)
         try await verifyDayClosure(account: saved, current: current, calendar: calendar, status: status)
@@ -351,11 +351,11 @@ enum WorkBuddy2APIContractChecks {
 
     private static func verifyWorkBuddyURLBoundary() throws {
         for raw in ["http://localhost:7863", "http://127.0.0.1:7863", "http://[::1]:7863", "https://gateway.example.invalid"] {
-            _ = try ProviderURLNormalizer.workbuddyOrigin(from: URL(string: raw)!)
+            _ = try ProviderURLNormalizer.gatewayOrigin(from: URL(string: raw)!)
         }
         for raw in ["http://192.168.1.20:7863", "http://gateway.example.invalid"] {
             do {
-                _ = try ProviderURLNormalizer.workbuddyOrigin(from: URL(string: raw)!)
+                _ = try ProviderURLNormalizer.gatewayOrigin(from: URL(string: raw)!)
                 throw WorkBuddyCheckFailure(description: "non-loopback HTTP was accepted: \(raw)")
             } catch ProviderError.insecureBaseURL {
                 continue

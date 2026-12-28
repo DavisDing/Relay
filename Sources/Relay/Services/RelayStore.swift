@@ -681,8 +681,8 @@ public final class RelayStore: ObservableObject {
         }
         do {
             guard var account = try repository.account(id: id) else { return "账户已移除。" }
+            try AccountPreferencesValidation.validate(monthlyBudget: monthlyBudget, groupName: groupName, provider: account.providerKind)
             let group = groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (group?.count ?? 0) <= 40 else { return "分组名称最多 40 个字符。" }
             account.monthlyBudget = monthlyBudget
             account.groupName = group?.isEmpty == false ? group : nil
             account.isPinned = isPinned
@@ -899,6 +899,15 @@ public final class RelayStore: ObservableObject {
                                     coverageNote: excluded.isEmpty ? coverageNote : nil)
     }
 
+    /// Agent2API reports cover the whole gateway, regardless of which key read them.
+    func agentUsage(for ids: Set<UUID>) -> Agent2APIUsage? {
+        snapshots.filter {
+            ids.contains($0.accountID) && $0.agent2api != nil &&
+            $0.isCurrent(at: presentationDate, maximumAge: maximumSnapshotAge) &&
+            calendar.isDate($0.fetchedAt, inSameDayAs: presentationDate)
+        }.max { $0.fetchedAt < $1.fetchedAt }?.agent2api?.today
+    }
+
     public func balanceTotal(for kind: ProviderKind) -> DashboardTotal {
         let ids = Set(accounts.filter { $0.kind == kind && $0.isEnabled && !$0.isHidden }.compactMap { UUID(uuidString: $0.id) })
         return DashboardAggregator.balanceTotal(snapshots: snapshots.filter { ids.contains($0.accountID) },
@@ -1076,7 +1085,7 @@ public final class RelayStore: ObservableObject {
             settings = loadedSettings
             pendingCredentialCleanupCount = cleanupCount
             presentationDate = now
-            expectedAccountIDs = Set(configurations.filter { $0.isEnabled && !$0.isHidden && $0.providerKind != .workbuddy2api }.map(\.id))
+            expectedAccountIDs = Set(configurations.filter { $0.isEnabled && !$0.isHidden && !$0.providerKind.isGateway }.map(\.id))
             detailConfigurations = configurations
             detailSnapshots = loadedSnapshots
             detailHistory = loadedHistory

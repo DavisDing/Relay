@@ -1,6 +1,7 @@
 import SwiftUI
 
 public enum ModelAnalysisScope {
+    case dailyEstimate
     case dailySpend
     case dailyCredits
 }
@@ -28,20 +29,20 @@ public struct ModelAnalysisPanel: View {
             Divider().opacity(0.45)
             HStack(spacing: 6) {
                 Text("模型用量").font(RelayVisualStyle.sectionFont).accessibilityAddTraits(.isHeader)
-                Text(scope == .dailyCredits ? "网关全部账户 · " + dateLabel : dateLabel).font(.caption2).foregroundStyle(.secondary)
+                Text(scope == .dailySpend ? dateLabel : "网关全部账户 · " + dateLabel).font(.caption2).foregroundStyle(.secondary)
                 Spacer(minLength: 2)
                 if let items, !items.isEmpty {
                     Menu {
                         Picker("排序", selection: $sort) {
                             ForEach(ModelAnalysisSort.allCases) {
-                                Text(scope == .dailyCredits && $0 == .spend ? "积分" : $0.rawValue).tag($0)
+                                Text(sortLabel($0)).tag($0)
                             }
                         }
                         Divider()
                         Toggle("仅显示 Top 5", isOn: $topFive)
                     } label: {
                         HStack(spacing: 3) {
-                            Text((topFive ? "Top 5 · " : "按") + (scope == .dailyCredits && sort == .spend ? "积分" : sort.rawValue))
+                            Text((topFive ? "Top 5 · " : "按") + sortLabel(sort))
                             Image(systemName: "chevron.down").font(.system(size: 8, weight: .medium))
                         }.font(.caption2).foregroundStyle(.secondary)
                     }
@@ -55,13 +56,14 @@ public struct ModelAnalysisPanel: View {
                 ModelUsageColumns {
                     Text("模型").frame(maxWidth: .infinity, alignment: .leading)
                     column("总 Token")
-                    column("缓存占比")
+                    column(scope == .dailyEstimate ? "请求" : "缓存占比")
                     column(unitCostTitle)
                     column(spendTitle)
                 }
                 .font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
                 .help(scope == .dailyCredits
                     ? "积分按面板扣费样本 Token 折算，缺少样本时显示 --。"
+                    : scope == .dailyEstimate ? "按网关模型价格估算美元费用，未定价时留空。"
                     : "费用/百万：当日消费 ÷ 当日总 Token × 100 万；未知值显示 --。")
                 VStack(spacing: 2) {
                     ForEach(analysis.rows) { row in
@@ -72,8 +74,13 @@ public struct ModelAnalysisPanel: View {
                             column(row.item.tokenCount.map(RelayNumberFormatter.tokens) ?? "--")
                                 .help("总 Token：\(row.item.tokens)")
                                 .accessibilityLabel("总 Token：\(row.item.tokens)")
-                            column(row.item.cacheHitRate.map(RelayNumberFormatter.percent) ?? "--")
-                                .accessibilityLabel("缓存占比：" + (row.item.cacheHitRate.map(RelayNumberFormatter.percent) ?? "未知"))
+                            if scope == .dailyEstimate {
+                                column(row.item.requestCount.map(RelayNumberFormatter.tokens) ?? "--")
+                                    .accessibilityLabel("请求 " + (row.item.requestCount?.formatted() ?? "未知"))
+                            } else {
+                                column(row.item.cacheHitRate.map(RelayNumberFormatter.percent) ?? "--")
+                                    .accessibilityLabel("缓存占比：" + (row.item.cacheHitRate.map(RelayNumberFormatter.percent) ?? "未知"))
+                            }
                             let unitCost = row.unitAmount.map { amountText($0, currency: row.item.currency) }
                             let spend = row.item.cost.map { amountText($0, currency: row.item.currency) }
                             let note = row.item.creditMetrics?.sampleNote.map { " · " + $0 } ?? ""
@@ -98,10 +105,17 @@ public struct ModelAnalysisPanel: View {
         }
     }
 
-    private var unitCostTitle: String { scope == .dailyCredits ? "积分/百万" : "费用/百万" }
-    private var spendTitle: String { scope == .dailyCredits ? "当日积分" : "当日消费" }
+    private func sortLabel(_ value: ModelAnalysisSort) -> String {
+        guard value == .spend else { return value.rawValue }
+        return scope == .dailyEstimate ? "估算" : scope == .dailyCredits ? "积分" : value.rawValue
+    }
+
+    private var unitCostTitle: String {
+        scope == .dailyEstimate ? "估算/百万" : scope == .dailyCredits ? "积分/百万" : "费用/百万"
+    }
+    private var spendTitle: String { scope == .dailyEstimate ? "当日估算" : scope == .dailyCredits ? "当日积分" : "当日消费" }
     private var shareTitle: String {
-        scope == .dailyCredits ? "已获取模型当日积分占比" : "已获取模型消费占比"
+        scope == .dailyEstimate ? "已获取模型估算占比" : scope == .dailyCredits ? "已获取模型当日积分占比" : "已获取模型消费占比"
     }
     private func amountText(_ amount: Decimal, currency: Currency?) -> String {
         guard !amount.isNaN, amount >= 0 else { return "--" }

@@ -156,6 +156,12 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 低余额/预算通知需用户开启和系统授权；发送前重查账户启用、可见性、最新快照、阈值和本机去重状态，单账户成功不等待其他账户长退避。
 
+### Agent2API 网关报表（AC-040）
+
+依据 [上游服务端](https://github.com/aimod-cc/Agent2API/tree/ea45a84f8f46a11a1811a8cfd66745136d0041ec/desktop-tauri/src-tauri/server/src/server) 的 `http.rs`、`api/{panel,stats_api}.rs` 和 `request_stats/{aggregate,report,source_report}.rs`。测活及新凭据验证先匿名 GET `/api/panel/status`，再以 `X-API-Key` 读取 `/api/stats/summary`。用 `view=requestCount` 轻量验证权限，展示和保存的报表固定 `origin=gateway` 排除本机直连。只允许同源、同路径和相同查询的 GET。地址只保留 origin，远端要求 HTTPS。换站须重新填写 Key。
+
+常规刷新一次读取 `range=month` 的 overview 和 dailyTrend，按网关返回的公历日期核对本机日界，日期不符拒绝写入。历史用 custom 闭区间批量查询前 6/29 日，跳过上游为缺日填充的无请求空行，跨日复查昨日。按日保留请求、成功数、Token、缓存比率、未知价格请求数及估算费用，模型使用日桶。独立可选网关字段随现有快照和日记录提交，旧供应商无需迁移。禁止把估算写入实际日/月消费。仅完整定价时显示对应估算。首页同站多个 Key 取最近有效网关报表，不相加。不读取对话、请求日志、账号导出或浏览器会话。报表取所选日的模型、总 Token、请求、百万 Token 估算和当日估算，缓存占比仅在日/月摘要展示。真实网关及图形验收为 `NOT_EXECUTED`。
+
 ### workbuddy2api-panel 账户与用量（IMPLEMENTED）
 
 **目标与基线**
@@ -328,7 +334,7 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 - 凭据持久化只进入 `FileCredentialStore`；输入草稿和请求内存是临时生命周期，不进入业务 JSON 或日志。
 - JSON 编码前使用非秘密投影；导入、同步、备份和诊断均禁止凭据字段。
 - Authorization、Pipio-User、Cookie、Token、userToken 和原始响应不进入日志。
-- 供应商请求默认使用 HTTPS。workbuddy2api 仅对 `localhost`、`127.0.0.1`、`::1` 保留 loopback HTTP 例外；局域网、公网及其他非 loopback HTTP 地址必须拒绝。代码负责校验站点和输入；不安全证书与跨 origin 认证转发是安全验收要求。供应商请求使用独立同来源重定向 delegate；下载白名单测试不能代替本项。
+- 供应商请求默认使用 HTTPS。workbuddy2api 与 Agent2API 仅对 `localhost`、`127.0.0.1`、`::1` 保留 loopback HTTP 例外；局域网、公网及其他非 loopback HTTP 地址必须拒绝。代码负责校验站点和输入；不安全证书与跨 origin 认证转发是安全验收要求。供应商请求使用独立同来源重定向 delegate；下载白名单测试不能代替本项。
 - 当前普通文件凭据不等同于 Keychain；不声称具备硬件保护。
 
 ## 10. 更新与发布

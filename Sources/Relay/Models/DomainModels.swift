@@ -16,6 +16,7 @@ public enum ProviderKind: String, Codable, CaseIterable, Sendable, Hashable {
     case pipio = "Pipio"
     case deepseek = "DeepSeek"
     case workbuddy2api = "workbuddy2api"
+    case agent2api = "Agent2API"
     case custom = "自定义 (OpenAI兼容)"
 }
 
@@ -29,7 +30,9 @@ public extension ProviderKind {
     }
 
     /// Providers with a production adapter in the current release.
-    static var supportedCases: [ProviderKind] { [.pipio, .deepseek, .workbuddy2api] }
+    static var supportedCases: [ProviderKind] { [.pipio, .deepseek, .workbuddy2api, .agent2api] }
+
+    var isGateway: Bool { self == .workbuddy2api || self == .agent2api }
 }
 
 public enum AccountStatus: Sendable, Equatable {
@@ -174,6 +177,7 @@ public struct ModelUsageItem: Identifiable, Sendable {
     public let modelName: String
     public let tokens: String
     public let tokenCount: Int64?
+    public let requestCount: Int64?
     public let cost: Decimal?
     public let currency: Currency?
     public let creditMetrics: WorkBuddyMetrics?
@@ -188,13 +192,14 @@ public struct ModelUsageItem: Identifiable, Sendable {
                 currency: Currency?,
                 percentage: Double?,
                 cacheHitRate: Decimal? = nil,
-                tokenCount: Int64? = nil, creditMetrics: WorkBuddyMetrics? = nil, partial: Bool = false) {
+                tokenCount: Int64? = nil, requestCount: Int64? = nil, creditMetrics: WorkBuddyMetrics? = nil, partial: Bool = false) {
         self.creditMetrics = creditMetrics
         self.partial = partial
         self.id = id
         self.modelName = modelName
         self.tokens = tokens
         self.tokenCount = tokenCount
+        self.requestCount = requestCount
         self.cost = cost
         self.currency = currency
         self.percentage = percentage
@@ -214,7 +219,7 @@ extension ModelUsageItem {
                 cost: cost, currency: summary.spend?.currency ?? currency,
                 percentage: complete && total > 0 ? cost.map { NSDecimalNumber(decimal: $0 / total).doubleValue } : nil,
                 cacheHitRate: summary.cacheHitRate,
-                tokenCount: summary.tokenCount
+                tokenCount: summary.tokenCount, requestCount: summary.requestCount
             )
         }
     }

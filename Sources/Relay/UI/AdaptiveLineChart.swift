@@ -235,7 +235,8 @@ public struct AdaptiveLineChart: View {
     }
 
     private func amountText(_ point: DailySpendPoint) -> String {
-        "\(unit)\(RelayNumberFormatter.decimal(point.amount))"
+        if unit == "Token" { return RelayNumberFormatter.tokens(NSDecimalNumber(decimal: point.amount).int64Value) + " Token" }
+        return "\(unit)\(RelayNumberFormatter.decimal(point.amount))"
     }
 
     private func labelWidth(_ point: DailySpendPoint, availableWidth: CGFloat) -> CGFloat {

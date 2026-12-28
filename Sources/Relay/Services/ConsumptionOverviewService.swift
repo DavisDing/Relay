@@ -36,7 +36,7 @@ public struct ConsumptionGroup: Identifiable, Sendable {
 public enum ConsumptionOverviewService {
     public static func rows(accounts: [AccountConfiguration], history: [DailyUsageRecord], at now: Date = Date(),
                             calendar: Calendar = .autoupdatingCurrent) -> [ConsumptionOverviewRow] {
-        accounts.filter { $0.isEnabled && !$0.isHidden && $0.providerKind != .workbuddy2api }.sorted { $0.displayName < $1.displayName }.compactMap { account in
+        accounts.filter { $0.isEnabled && !$0.isHidden && !$0.providerKind.isGateway }.sorted { $0.displayName < $1.displayName }.compactMap { account in
             let calendar = BudgetService.calendar(for: account.providerKind, fallback: calendar)
             guard let month = calendar.dateInterval(of: .month, for: now),
                   let previousDate = calendar.date(byAdding: .month, value: -1, to: month.start),

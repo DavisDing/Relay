@@ -118,7 +118,7 @@ public struct MainPopoverView: View {
         let results = sites
         let origins = Dictionary(grouping: visibleParents, by: \.kind).mapValues { Set($0.map(SiteAccountGroup.identity)) }
         return VStack(spacing: 0) {
-            if visibleParents.contains(where: { $0.kind != .workbuddy2api }) { spendingSummary }
+            if visibleParents.contains(where: { !$0.kind.isGateway }) { spendingSummary }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     if let error = store.globalErrorMessage ?? store.syncErrorMessage {
@@ -175,7 +175,7 @@ public struct MainPopoverView: View {
                     }
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                     Text(todaySpend == nil ? "消费数据不完整，暂不合计"
-                         : "\(visibleParents.filter { $0.isEnabled && $0.kind != .workbuddy2api }.count) 个计费账户 · \(store.settings.baseCurrency.rawValue)")
+                         : "\(visibleParents.filter { $0.isEnabled && !$0.kind.isGateway }.count) 个计费账户 · \(store.settings.baseCurrency.rawValue)")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
@@ -239,7 +239,7 @@ public struct MainPopoverView: View {
 
     private func siteGroup(_ site: SiteAccountGroup, showAddress: Bool) -> some View {
         let expanded = site.accounts.count > 1 && expandedSites.contains(site.id)
-        let title = site.kind == .workbuddy2api && site.parents.count == 1 ? site.parents[0].name
+        let title = site.kind.isGateway && site.parents.count == 1 ? site.parents[0].name
             : showAddress ? site.address : site.kind.displayName
         let usage = site.kind == .workbuddy2api ? store.creditTotal(accountIDs: site.enabledParentIDs, consumed: true) : nil
         let consumption = siteConsumption(site, usage: usage)
@@ -276,7 +276,7 @@ public struct MainPopoverView: View {
                 }
                 .buttonStyle(RelayCardButtonStyle())
                 .help(site.kind.displayName + " · " + site.address + coverage)
-                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(site.kind == .workbuddy2api ? "可用积分" : "余额") \(fullBalance)")
+                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(valueLabel(site.kind)) \(fullBalance)")
                 .accessibilityValue(site.accounts.count == 1 ? "" : expanded ? "已展开" : "已折叠")
                 .accessibilityHint(site.accounts.count == 1 ? "打开账户详情" : "展开或收起此站点的账户")
             }
@@ -311,8 +311,25 @@ public struct MainPopoverView: View {
         }
     }
 
+    private func valueLabel(_ kind: ProviderKind) -> String {
+        if kind == .agent2api { return "今日用量" }
+        return kind == .workbuddy2api ? "可用积分" : "余额"
+    }
+
+    private func agentRequests(_ usage: Agent2APIUsage?) -> String {
+        "今日请求 " + amount(usage.map { RelayNumberFormatter.tokens($0.requests) } ?? "—")
+    }
+
+    private func agentTokens(_ usage: Agent2APIUsage?, compact: Bool) -> String {
+        amount(usage.map { (compact ? RelayNumberFormatter.tokens($0.tokens) : $0.tokens.formatted()) + " Token" } ?? "—")
+    }
+
     private func siteValues(_ site: SiteAccountGroup) -> (compact: String, full: String) {
         if homeAmountsHidden { return ("••••", "••••") }
+        if site.kind == .agent2api {
+            let usage = store.agentUsage(for: site.enabledParentIDs)
+            return (agentTokens(usage, compact: true), agentTokens(usage, compact: false))
+        }
         if site.kind == .workbuddy2api {
             guard let credits = store.creditTotal(accountIDs: site.enabledParentIDs).value else { return ("—", "—") }
             return (RelayNumberFormatter.compactDecimal(credits) + " 积分", RelayNumberFormatter.decimal(credits) + " 积分")
@@ -323,6 +340,7 @@ public struct MainPopoverView: View {
     }
 
     private func siteConsumption(_ site: SiteAccountGroup, usage: CreditDashboardTotal?) -> String {
+        if site.kind == .agent2api { return agentRequests(store.agentUsage(for: site.enabledParentIDs)) }
         if site.kind == .workbuddy2api {
             return RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
         }
@@ -335,7 +353,13 @@ public struct MainPopoverView: View {
         return " · " + note
     }
 
+    private func agentUsage(_ account: AccountModel) -> Agent2APIUsage? {
+        guard let id = UUID(uuidString: account.id) else { return nil }
+        return store.agentUsage(for: [id])
+    }
+
     private func accountValue(_ account: AccountModel, compact: Bool = true) -> String {
+        if account.kind == .agent2api { return agentTokens(agentUsage(account), compact: compact) }
         if account.kind == .workbuddy2api {
             return amount(account.availablePoints.map {
                 (compact ? RelayNumberFormatter.compactDecimal($0) : RelayNumberFormatter.decimal($0)) + " 积分"
@@ -352,7 +376,8 @@ public struct MainPopoverView: View {
     }
 
     private func accountRow(_ account: AccountModel) -> some View {
-        let consumption = account.kind == .workbuddy2api ? RelayNumberFormatter.creditConsumption(account.todayCreditUsage, hidden: homeAmountsHidden)
+        let consumption = account.kind == .agent2api ? agentRequests(agentUsage(account))
+            : account.kind == .workbuddy2api ? RelayNumberFormatter.creditConsumption(account.todayCreditUsage, hidden: homeAmountsHidden)
             : "今日消耗 " + money(account.todaySpend, currency: account.currency)
         let coverage = coverageSuffix(account.todayCreditUsage)
         let health = healthPresentation(account)
@@ -389,7 +414,7 @@ public struct MainPopoverView: View {
             }
             .buttonStyle(RelayCardButtonStyle())
             .help(health.detail + coverage)
-            .accessibilityLabel("查看 \(account.name) 的详情与走势，\(consumption)\(coverage)，\(account.kind == .workbuddy2api ? "可用积分" : "余额") \(fullValue)")
+            .accessibilityLabel("查看 \(account.name) 的详情与走势，\(consumption)\(coverage)，\(valueLabel(account.kind)) \(fullValue)")
             .accessibilityValue(health.detail)
         }
         .foregroundStyle(highlightedAccountID == account.id ? Color.accentColor : Color.primary)
@@ -469,7 +494,7 @@ public struct MainPopoverView: View {
         VStack(spacing: 16) {
             Image(systemName: hidden ? "eye.slash" : "bolt.badge.clock").font(.system(size: 32)).foregroundStyle(.secondary)
             Text(hidden ? "所有账户均已隐藏" : "从一个账户开始").font(.system(size: 20, weight: .semibold))
-            Text(hidden ? "账户仍在后台刷新，可在设置的账户管理中取消隐藏。" : "连接 Pipio、DeepSeek 或 workbuddy2api，集中查看余额与用量。凭据仅留在本机。")
+            Text(hidden ? "账户仍在后台刷新，可在设置的账户管理中取消隐藏。" : "连接 Pipio、DeepSeek、WorkBuddy2API Panel 或 Agent2API，集中查看余额与用量。凭据仅留在本机。")
                 .font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if store.pendingCredentialCleanupCount > 0 {
                 Text(AccountServiceError.cleanupPending.localizedDescription).font(.caption).foregroundStyle(.secondary)

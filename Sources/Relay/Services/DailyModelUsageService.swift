@@ -14,6 +14,11 @@ public enum DailyModelUsageService {
         let days = Dictionary(records.filter { $0.accountID == accountID && $0.day >= start && $0.day < end }
             .map { (calendar.startOfDay(for: $0.day), $0) }, uniquingKeysWith: { $0.updatedAt > $1.updatedAt ? $0 : $1 })
         return days.values.sorted { $0.day < $1.day }.compactMap { record in
+            if provider == .agent2api {
+                guard let usage = record.agent2api, usage.valid else { return nil }
+                return DailySpendPoint(id: record.id, dateString: formatter.string(from: record.day),
+                                       amount: Decimal(usage.tokens), day: record.day)
+            }
             if provider == .workbuddy2api {
                 guard record.day == calendar.startOfDay(for: record.day),
                       let amount = record.workBuddy?.metrics(uid: uid, realm: realm)?.points else { return nil }

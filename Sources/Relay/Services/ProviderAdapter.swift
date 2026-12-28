@@ -26,9 +26,9 @@ public enum ProviderURLNormalizer {
         return .init(origin: origin, managementBaseURL: management, modelBaseURL: model)
     }
 
-    /// WorkBuddy permits plaintext only on a loopback address. Ignore any
+    /// Gateway adapters permit plaintext only on a loopback address. Ignore any
     /// supplied path/query so bearer credentials never go to an arbitrary path.
-    public static func workbuddyOrigin(from input: URL) throws -> URL {
+    public static func gatewayOrigin(from input: URL) throws -> URL {
         guard var components = URLComponents(url: input, resolvingAgainstBaseURL: false),
               let scheme = components.scheme?.lowercased(),
               let host = components.host?.lowercased(), !host.isEmpty,

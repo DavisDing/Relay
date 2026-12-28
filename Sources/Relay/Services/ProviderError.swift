@@ -20,7 +20,7 @@ public enum ProviderError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidBaseURL: return "站点地址无效。"
-        case .insecureBaseURL: return "仅允许使用 HTTPS 站点；workbuddy2api 仅允许本机回环 HTTP。"
+        case .insecureBaseURL: return "仅允许使用 HTTPS 站点；网关仅允许本机回环 HTTP。"
         case .invalidCredential: return "凭据不能为空。"
         case .missingPipioUserID: return "Pipio-User 为必填项。"
         case .invalidPipioUserID: return "Pipio-User 必须是正整数。"

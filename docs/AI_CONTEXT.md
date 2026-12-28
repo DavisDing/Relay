@@ -9,13 +9,13 @@
 
 Relay（驿站）是面向 Apple Silicon、macOS 27 的菜单栏应用，用于只读查看多个 AI 服务商和多个账户的余额、消费、请求量和 Token 用量。应用直接访问供应商接口，没有 Relay 自建后端。
 
-当前正式支持的供应商适配器为 Pipio、DeepSeek 和 workbuddy2api；自定义 OpenAI 兼容站点仍是模型中的扩展类型，不代表已经有通用账单适配器。
+当前正式支持的供应商适配器为 Pipio、DeepSeek、workbuddy2api 和 Agent2API；自定义 OpenAI 兼容站点仍是模型中的扩展类型，不代表已经有通用账单适配器。
 
 ## 技术栈与目录
 
 - Swift（Package tools version 5.9、Swift 5 language mode）、SwiftUI，必要处使用 AppKit；Swift Package Manager 可执行目标。
 - 网络使用 Swift Concurrency 和 `URLSession`。
-- 本地业务数据使用版本化 JSON，通过 `LocalRepository` 访问；当前本地文件 schema 为 2，文件位于 `~/Library/Application Support/cloud.dinghao.relay/relay-local-v1.json`。SwiftData 不是当前运行时前提。
+- 本地业务数据使用版本化 JSON，通过 `LocalRepository` 访问；当前本地文件 schema 为 3，文件位于 `~/Library/Application Support/cloud.dinghao.relay/relay-local-v1.json`。SwiftData 不是当前运行时前提。
 - 本机凭据由 `FileCredentialStore` 保存到 `~/Library/Application Support/cloud.dinghao.relay/relay-credentials-v1.json`，目录 0700、文件 0600；不使用 Keychain，不进入同步、导出、备份或日志。
 - 非秘密同步使用 iCloud Drive 普通文件，不使用 CloudKit Container。逻辑目录为 `iCloud Drive/Documents/Relay`（中文 Finder 显示“文稿/Relay”），由用户选择实际目录，不拼接本地化物理路径。同步文件名为 `relay-sync-v1.json`。
 - 主要目录：`Sources/Relay/Models`、`Persistence`、`Services`、`UI`、`Tests`、`docs`。
@@ -26,7 +26,7 @@ Relay（驿站）是面向 Apple Silicon、macOS 27 的菜单栏应用，用于�
 SwiftUI/AppKit 菜单栏
         ↓
 RelayStore / AccountService / RefreshScheduler / RefreshCoordinator
-        ├── ProviderAdapter → URLSession → Pipio / DeepSeek / workbuddy2api
+        ├── ProviderAdapter → URLSession → Pipio / DeepSeek / workbuddy2api / Agent2API
         ├── FileCredentialStore → 本机私有凭据文件
         ├── LocalRepository → relay-local-v1.json
         ├── FileSyncService → iCloud Drive 普通非秘密文件
@@ -49,6 +49,7 @@ RelayStore / AccountService / RefreshScheduler / RefreshCoordinator
 - DeepSeek 余额固定使用官方 `GET https://api.deepseek.com/user/balance`。平台历史用量只在用户手动提供 `userToken` 时访问网页内部接口；应用不读取浏览器 Cookie。
 - workbuddy2api 的产品边界是只读监控，读取网关状态、子账户积分和可选统计，不提供子账户远端启停。Relay 自身账户启用/停用只控制本机采集和列表投影。
 - workbuddy2api 子账户按 `consecutive_fails` 判定当前调用失败，不由网关 `healthy` 或同步成功推定正常；历史 `last_err`/`err_total` 不代表当前失败。网关未提供连续失败次数时按未知保存。首页、详情和辅助提示共用状态投影，不保存原始 `last_err`。
+- Agent2API 通过用户提供的网关地址与具备管理接口权限的 API Key，只读面板状态和用量报表。首页按站点取最新有效的网关用量，详情按日展示 Token 趋势和模型，请求数、缓存及估算价格以网关报表为准。估算与实际金额分开保存，不进入预算、总览、通知或货币 CSV。网关与本机的报表日期须一致。
 - 汇率与额度换算按账户隔离；没有可靠换算值时禁止跨币种汇总。
 
 ### 数据、同步和迁移
@@ -84,7 +85,7 @@ RelayStore / AccountService / RefreshScheduler / RefreshCoordinator
 
 ## 安全和发布边界
 
-- Pipio/DeepSeek 地址校验要求 HTTPS；workbuddy2api 仅允许本机 loopback HTTP（`localhost`/`127.0.0.1`/`::1`），其他 HTTP 地址拒绝。跨 origin 不转发认证头属于安全要求，供应商请求使用独立同来源重定向 delegate，拒绝跨站/端口/降级/方法改变，真实请求仍需验收。`UpdateService` 已有独立的下载重定向白名单和 SHA-256 校验，不据此推定供应商请求使用同一策略。
+- Pipio/DeepSeek 地址校验要求 HTTPS；workbuddy2api 和 Agent2API 仅允许本机 loopback HTTP（`localhost`/`127.0.0.1`/`::1`），其他 HTTP 地址拒绝。跨 origin 不转发认证头属于安全要求，供应商请求使用独立同来源重定向 delegate，拒绝跨站/端口/降级/方法改变，真实请求仍需验收。`UpdateService` 已有独立的下载重定向白名单和 SHA-256 校验，不据此推定供应商请求使用同一策略。
 - 日志、诊断、同步、导出和备份不得出现 Authorization、Token、Cookie、Pipio 用户 ID 或 DeepSeek `userToken`。
 - 当前发布路线是 GitHub Releases、ad-hoc 签名和手动安装；不把 Developer ID、公证或 App Store 作为前提。SHA-256 只证明下载完整性，不证明发布者身份。
 - 当前工程只有 SwiftPM 可执行目标和手工 app 打包入口，没有 WidgetKit extension target。

@@ -101,10 +101,10 @@ public struct AccountEditModalView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if account.kind == .workbuddy2api {
+                    if account.kind.isGateway {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("网关地址").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
-                            TextField("http://localhost:7863", text: $gatewayURL).relayFormField().accessibilityLabel("网关地址")
+                            TextField(account.kind == .agent2api ? "http://127.0.0.1:3065" : "http://localhost:7863", text: $gatewayURL).relayFormField().accessibilityLabel("网关地址")
                         }
                     } else {
                         Text(account.baseURL).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -115,7 +115,7 @@ public struct AccountEditModalView: View {
                             Text("账户名称").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
                             TextField("账户名称", text: $displayName).relayFormField().accessibilityLabel("账户名称")
                         }
-                        if account.kind != .workbuddy2api {
+                        if !account.kind.isGateway {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("低余额 · " + account.currency.rawValue)
                                     .font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
@@ -125,7 +125,7 @@ public struct AccountEditModalView: View {
                         }
                     }
 
-                    if account.kind != .workbuddy2api && (account.kind == .pipio || account.currency == .usd) {
+                    if !account.kind.isGateway && (account.kind == .pipio || account.currency == .usd) {
                         Divider()
                         exchangeRateFields
                     }
@@ -141,7 +141,7 @@ public struct AccountEditModalView: View {
                         historyBackfillControls
                     }
                     Divider()
-                    Text("替换凭据（可选，留空保持不变）")
+                    Text(account.kind == .agent2api ? "管理接口 API Key（换站时须重填）" : "替换凭据（可选，留空保持不变）")
                         .font(RelayVisualStyle.sectionFont).foregroundStyle(.secondary)
                     SecureField(account.kind == .pipio ? "新的管理令牌" : "新的 API Key", text: $replacementSecret)
                         .relayFormField()
@@ -193,7 +193,7 @@ public struct AccountEditModalView: View {
     }
 
     private var hasUnsavedHistoryConfiguration: Bool {
-        (account.kind == .workbuddy2api && gatewayURL != account.baseURL)
+        (account.kind.isGateway && gatewayURL != account.baseURL)
             || !replacementSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !replacementUserID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !replacementDeepSeekUserToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -266,13 +266,13 @@ public struct AccountEditModalView: View {
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { errorMessage = "显示名称不能为空。"; return }
         let parsedThreshold = MoneyValue.parseThreshold(threshold)
-        guard account.kind == .workbuddy2api || parsedThreshold != nil else { errorMessage = AccountServiceError.invalidThreshold.localizedDescription; return }
+        guard account.kind.isGateway || parsedThreshold != nil else { errorMessage = AccountServiceError.invalidThreshold.localizedDescription; return }
 
         let rateUpdate: ManualExchangeRateUpdate
         do {
             if account.kind == .pipio {
                 rateUpdate = .set(nil)
-            } else if account.currency == .usd {
+            } else if !account.kind.isGateway && account.currency == .usd {
                 rateUpdate = .set(try USDToCNYRate.parseOverride(manualRate))
             } else {
                 rateUpdate = .unchanged
@@ -285,7 +285,7 @@ public struct AccountEditModalView: View {
         let preferences: AccountPreferencesUpdate
         do {
             if hasPreferencesConfiguration {
-                let budget = account.kind == .workbuddy2api ? nil : try BudgetService.parseBudget(monthlyBudget, currency: budgetCurrency)
+                let budget = account.kind.isGateway ? nil : try BudgetService.parseBudget(monthlyBudget, currency: budgetCurrency)
                 try AccountPreferencesValidation.validate(monthlyBudget: budget, groupName: groupName, provider: account.kind)
                 preferences = .set(monthlyBudget: budget, groupName: AccountOrganizationService.normalizedGroup(groupName), isPinned: isPinned)
             } else { preferences = .unchanged }
@@ -314,8 +314,8 @@ public struct AccountEditModalView: View {
         saveTask?.cancel()
         saveTask = Task { @MainActor in
             do {
-                try await onSave(name, account.kind == .workbuddy2api ? nil : parsedThreshold, credential, rateUpdate,
-                    account.kind == .workbuddy2api && gatewayURL != account.baseURL ? gatewayURL : nil,
+                try await onSave(name, account.kind.isGateway ? nil : parsedThreshold, credential, rateUpdate,
+                    account.kind.isGateway && gatewayURL != account.baseURL ? gatewayURL : nil,
                     tokenUpdate, preferences)
                 guard !Task.isCancelled else { return }
                 isSaving = false

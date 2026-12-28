@@ -9,13 +9,13 @@ public struct WorkBuddy2APIAdapter: ProviderAdapter {
 
     public func fetchAccountRate(for account: AccountConfiguration, credential: ProviderCredential) async throws -> AccountRate {
         try checkCredential(credential)
-        _ = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        _ = try ProviderURLNormalizer.gatewayOrigin(from: account.siteOrigin)
         return AccountRate(accountID: account.id, source: .providerNativeCurrency, nativeCurrency: .cny,
                            fetchedAt: Date(), expiresAt: nil)
     }
 
     public func validateAccount(_ account: AccountConfiguration, credential: ProviderCredential) async throws {
-        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        let origin = try ProviderURLNormalizer.gatewayOrigin(from: account.siteOrigin)
         var request = URLRequest(url: origin.appendingPathComponent("healthz"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
@@ -110,7 +110,7 @@ public struct WorkBuddy2APIAdapter: ProviderAdapter {
 
     private func status(_ account: AccountConfiguration, _ credential: ProviderCredential,
                         at now: Date) async throws -> ([ProviderSubAccountSnapshot], Decimal?) {
-        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        let origin = try ProviderURLNormalizer.gatewayOrigin(from: account.siteOrigin)
         let status = try await read(Status.self, url: origin.appendingPathComponent("status"), credential: credential)
         var seen = Set<String>()
         let children = try status.accounts.map { entry -> ProviderSubAccountSnapshot in
@@ -147,7 +147,7 @@ public struct WorkBuddy2APIAdapter: ProviderAdapter {
 
     private func usage(_ account: AccountConfiguration, _ credential: ProviderCredential,
                        from: Date, to: Date) async throws -> WorkBuddyWindow {
-        let origin = try ProviderURLNormalizer.workbuddyOrigin(from: account.siteOrigin)
+        let origin = try ProviderURLNormalizer.gatewayOrigin(from: account.siteOrigin)
         let start = Int64(from.timeIntervalSince1970), end = Int64(to.timeIntervalSince1970)
         let url = origin.appendingPathComponent("panel/api/usage").appending(queryItems: [
             URLQueryItem(name: "from", value: String(start)), URLQueryItem(name: "to", value: String(end))

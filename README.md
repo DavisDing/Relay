@@ -12,6 +12,7 @@ Relay 是一款面向 Apple Silicon 的 macOS 菜单栏应用，用于只读监�
 | Pipio 多账号监控 | 已实现 | 余额、今日/月度消费、模型用量、趋势、账户级汇率 |
 | DeepSeek 余额 | 已实现 | 使用官方余额接口，按供应商返回币种展示 |
 | DeepSeek 历史/模型用量 | 条件实现 | 需要用户手动填写可选平台 `userToken`；失败时保留余额并标记为部分数据 |
+| Agent2API 网关 | 已实现，待实机对账 | 只读网关请求、Token、成功率、缓存占比、估算费用与日模型趋势 |
 | workbuddy2api 网关 | 已实现 | 网关积分、内部账号状态和统计；只读监控，不提供远端子账户管理 |
 | 本地持久化 | 已实现 | 版本化 JSON，凭据与业务数据分离 |
 | iCloud Drive 普通文件同步 | 已实现 | 仅同步非秘密数据，带协调读写、合并和冲突处理 |
@@ -51,7 +52,7 @@ Relay 是一款面向 Apple Silicon 的 macOS 菜单栏应用，用于只读监�
 
 - **自定义 New API / OpenAI 兼容站点**：当前未实现，添加账户界面会提示该能力尚未启用。
 - **配置导入/导出**：当前未实现。
-- **更多供应商适配器**：当前已经额外实现 `workbuddy2api`，但尚未提供通用自定义适配器机制。
+- **更多供应商适配器**：当前已经额外实现 `workbuddy2api` 和 Agent2API，但尚未提供通用自定义适配器机制。
 - **应用内检查更新**：当前已实现为 GitHub Releases 检查和用户确认下载，不会静默替换或自动重启。
 
 ## 支持的供应商
@@ -75,6 +76,14 @@ Relay 是一款面向 Apple Silicon 的 macOS 菜单栏应用，用于只读监�
 - Relay 不读取浏览器 Cookie，不获取网页会话，也不自动抓取登录状态。
 - 未填写 `userToken` 时，详情页显示“仅查询余额”。
 - 平台接口结构变化、认证失败或数据不完整时，余额仍可用，历史部分标记为 partial/unsupported，而不是写入 0。
+
+### Agent2API
+
+添加账户时选择 **Agent2API**，填写自己的网关地址（本机示例 `http://127.0.0.1:3065`，远程必须用 HTTPS）和可访问管理接口的 API Key，点击「测活」后保存。粘贴带路径的地址时只保留协议、主机和端口。换站须重新填写 Key。
+
+- 反向代理须允许 GET `/api/panel/status` 和 `/api/stats/summary`。若返回 403，请核对 Key 权限和面板「设置 → 安全 → 管理接口访问控制」。Relay 不读取浏览器登录态。
+- 统计覆盖整个网关，排除本机直连。同一网关的多个 Key 共用同一份统计口径。网关和 Mac 应使用相同时区，报表日期不一致时保留上次成功数据。
+- 点选近 7 日 Token 趋势查看当日请求、成功率、缓存占比及模型明细。编辑账户可补齐近 7 或 30 日，历史空白日保持未知。美元估算仅供参考，未定价时不显示相应总价。网关不计入实际消费汇总，也不提供统一余额或月预算。
 
 ### WorkBuddy2API Panel
 
@@ -129,6 +138,7 @@ RelayStore / AccountService / RefreshCoordinator
        ├── ProviderAdapterRegistry
        │     ├── PipioAdapter ─────── URLSession ─── pipio.io
        │     ├── DeepSeekAdapter ──── URLSession ─── api.deepseek.com
+       │     ├── Agent2APIAdapter ───── URLSession ─ Agent2API 网关
        │     └── WorkBuddy2APIAdapter ─ URLSession ─ workbuddy2api 网关
        ├── FileCredentialStore ─── 本机私有凭据 JSON
        ├── FileLocalRepository ─── 本地业务 JSON

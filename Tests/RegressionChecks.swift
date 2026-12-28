@@ -200,6 +200,7 @@ struct RegressionChecks {
         try BusinessLogicSelfCheck.run()
         print("PASSED: existing business logic self-check")
         try await PipioDashboardContractChecks.run()
+        try await Agent2APIContractChecks.run()
         try await WorkBuddy2APIContractChecks.run()
         try MenuBarPresentationChecks.run()
         try await AccountFeedbackChecks.run()

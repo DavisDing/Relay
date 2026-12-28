@@ -12,6 +12,8 @@ public struct AccountAddModalView: View {
     @State private var deepseekUserToken = ""
     @State private var workbuddyBaseURL = "http://localhost:7863"
     @State private var workbuddyApiKey = ""
+    @State private var agentBaseURL = "http://127.0.0.1:3065"
+    @State private var agentAPIKey = ""
     @State private var monthlyBudget = ""
     @State private var budgetCurrency: Currency = .cny
     @State private var groupName = ""
@@ -72,7 +74,9 @@ public struct AccountAddModalView: View {
                     case .deepseek:
                         deepseekFormSection
                     case .workbuddy2api:
-                        workbuddyFormSection
+                        gatewayFormSection(address: $workbuddyBaseURL, key: $workbuddyApiKey)
+                    case .agent2api:
+                        gatewayFormSection(address: $agentBaseURL, key: $agentAPIKey)
                     case .custom:
                         Text("自定义兼容端点属于后续扩展，当前版本未启用。")
                             .foregroundColor(.secondary)
@@ -149,14 +153,16 @@ public struct AccountAddModalView: View {
         }
     }
 
-    private var workbuddyFormSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            labeledField("网关地址（本机回环 HTTP 或远端 HTTPS）", text: $workbuddyBaseURL, placeholder: "http://localhost:7863")
+    private func gatewayFormSection(address: Binding<String>, key: Binding<String>) -> some View {
+        let agent = selectedProvider == .agent2api
+        return VStack(alignment: .leading, spacing: 12) {
+            labeledField("网关地址（本机回环 HTTP 或远端 HTTPS）", text: address,
+                         placeholder: agent ? "http://127.0.0.1:3065" : "http://localhost:7863")
             VStack(alignment: .leading, spacing: 4) {
                 Text("网关 API Key（仅本机保存）").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
-                SecureField("Bearer API Key", text: $workbuddyApiKey).relayFormField().accessibilityLabel("网关 API Key")
+                SecureField(agent ? "可访问管理接口的 API Key" : "Bearer API Key", text: key).relayFormField().accessibilityLabel("网关 API Key")
             }
-            Text("只读获取账号、积分和面板用量。")
+            Text(agent ? "需允许 API Key 访问管理接口。只读整个网关的用量报表。" : "只读获取账号、积分和面板用量。")
                 .font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -228,10 +234,13 @@ public struct AccountAddModalView: View {
         case .workbuddy2api:
             baseURL = workbuddyBaseURL
             credential = ProviderCredential(secret: workbuddyApiKey)
+        case .agent2api:
+            baseURL = agentBaseURL
+            credential = ProviderCredential(secret: agentAPIKey.trimmingCharacters(in: .whitespacesAndNewlines))
         case .custom:
             throw ProviderError.unsupportedProvider
         }
-        let parsedBudget = selectedProvider == .workbuddy2api ? nil : try BudgetService.parseBudget(monthlyBudget, currency: budgetCurrency)
+        let parsedBudget = selectedProvider.isGateway ? nil : try BudgetService.parseBudget(monthlyBudget, currency: budgetCurrency)
         try AccountPreferencesValidation.validate(monthlyBudget: parsedBudget, groupName: groupName, provider: selectedProvider)
         return AccountDraft(
             displayName: accountName,
@@ -292,6 +301,7 @@ public struct AccountAddModalView: View {
     private var formValues: [String] {
         [accountName, selectedProvider.rawValue, pipioBaseURL, pipioUserId, pipioToken,
          deepseekBaseURL, deepseekApiKey, deepseekUserToken, workbuddyBaseURL, workbuddyApiKey,
+         agentBaseURL, agentAPIKey,
          monthlyBudget, budgetCurrency.rawValue, groupName, String(isPinned)]
     }
 
@@ -305,6 +315,9 @@ public struct AccountAddModalView: View {
     }
 
     private func probeDescription(_ snapshot: ProviderSnapshot) -> String {
+        if let usage = snapshot.agent2api?.today {
+            return "已连接 · 今日 \(usage.requests.formatted()) 次请求 · \(RelayNumberFormatter.tokens(usage.tokens)) Token"
+        }
         if let children = snapshot.subAccounts {
             let points = snapshot.creditMetrics?.available.map { RelayNumberFormatter.decimal($0) } ?? "--"
             let usage = snapshot.workBuddy?.healthMessage ?? (snapshot.workBuddy?.today == nil ? "用量不可用" : "用量可读")

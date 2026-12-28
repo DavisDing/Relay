@@ -223,6 +223,13 @@ public final class RefreshCoordinator {
         var snapshot = fetched
         var dailyRecord = fetched.todayRecord(for: account.providerKind, calendar: historyCalendar)
         var historyDays: Int?
+        if account.providerKind == .agent2api {
+            if oldSnapshot == nil {
+                historyDays = 7
+            } else if let previous = oldSnapshot, !historyCalendar.isDate(previous.fetchedAt, inSameDayAs: fetched.fetchedAt) {
+                historyDays = 2
+            }
+        }
         if var report = fetched.workBuddy, account.providerKind == .workbuddy2api {
             if report.issue == .limited {
                 let until = scheduler.recordRateLimit(for: account.siteOrigin, retryAfter: report.retryAfter)
@@ -345,7 +352,7 @@ public final class RefreshCoordinator {
             let persistedRate = try repository.snapshot(accountID: account.id)?.rate
             var records: [String: DailyUsageRecord] = [:]
             var resolvedRate: AccountRate?
-            if account.providerKind == .deepseek {
+            if account.providerKind == .deepseek || account.providerKind == .agent2api {
                 state.phase = .running
                 state.message = "正在查询近 \(days) 日平台历史；今天由正常刷新更新。"
                 publishHistory(account.id, state)
@@ -354,8 +361,16 @@ public final class RefreshCoordinator {
                 try Task.checkCancellation()
                 for record in fetched {
                     let day = historyCalendar.startOfDay(for: record.day)
-                    guard record.accountID == account.id, day >= oldest, day < today, let spend = record.spend, !spend.amount.isNaN, spend.amount >= 0 else { continue }
-                    let normalized = DailyUsageRecord(accountID: account.id, day: day, spend: spend, modelUsages: record.modelUsages, updatedAt: clock.now())
+                    guard record.accountID == account.id, day >= oldest, day < today else { continue }
+                    if account.providerKind == .agent2api {
+                        guard record.agent2api?.valid == true, record.spend == nil, record.day == day else {
+                            throw ProviderError.incompatibleResponse
+                        }
+                    } else {
+                        guard let spend = record.spend, !spend.amount.isNaN, spend.amount >= 0 else { continue }
+                    }
+                    let normalized = DailyUsageRecord(accountID: account.id, day: day, spend: record.spend,
+                        modelUsages: record.modelUsages, agent2api: record.agent2api, updatedAt: clock.now())
                     records[normalized.id] = normalized
                 }
                 state.processedDays = days - 1; state.availableDays = records.count
@@ -404,7 +419,9 @@ public final class RefreshCoordinator {
             }
             if !records.isEmpty { try repository.commitDailyUsage(Array(records.values)) }
             state.phase = .completed
-            if account.providerKind == .workbuddy2api {
+            if account.providerKind == .agent2api {
+                state.message = "已检查 \(days - 1) 天，取得 \(records.count) 天网关用量。"
+            } else if account.providerKind == .workbuddy2api {
                 let measured = records.values.filter { $0.workBuddy?.totals.points != nil }.count
                 state.message = "已检查 \(days - 1) 天，取得 \(records.count) 天用量，\(measured) 天有积分样本。"
             } else {

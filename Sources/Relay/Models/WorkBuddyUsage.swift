@@ -135,7 +135,7 @@ extension ProviderSnapshot {
                                     workBuddy: window, updatedAt: fetchedAt)
         }
         return DailyUsageRecord(accountID: accountID, day: calendar.startOfDay(for: fetchedAt),
-                                spend: todaySpend, modelUsages: modelUsages, updatedAt: fetchedAt)
+                                spend: todaySpend, modelUsages: modelUsages, agent2api: agent2api?.today, updatedAt: fetchedAt)
     }
 }
 
@@ -146,6 +146,7 @@ extension RelaySyncData {
 
     static func validPanelUsage(accounts: [AccountConfiguration], snapshots: [ProviderSnapshot],
                                 records: [DailyUsageRecord]) -> Bool {
+        let agents = Set(accounts.filter { $0.providerKind == .agent2api }.map(\.id))
         let gateways = Set(accounts.filter { $0.providerKind == .workbuddy2api }.map(\.id))
         func validWindow(_ window: WorkBuddyWindow?, days: Int, snapshot: ProviderSnapshot) -> Bool {
             guard let window else { return true }
@@ -153,6 +154,13 @@ extension RelaySyncData {
                 window.to.timeIntervalSince(window.from) < Double(days * 24 + 2) * 3600
         }
         for snapshot in snapshots {
+            if agents.contains(snapshot.accountID) {
+                guard let report = snapshot.agent2api, report.today.valid, report.month.valid,
+                      snapshot.requestCount == report.today.requests, snapshot.balance == nil,
+                      snapshot.todaySpend == nil, snapshot.monthSpend == nil, snapshot.creditMetrics == nil,
+                      snapshot.subAccounts == nil, snapshot.rate.nativeCurrency == .usd,
+                      Agent2APIUsage.validModels(snapshot.modelUsages) else { return false }
+            } else if snapshot.agent2api != nil { return false }
             guard gateways.contains(snapshot.accountID) else {
                 if snapshot.workBuddy != nil { return false }
                 continue
@@ -166,6 +174,11 @@ extension RelaySyncData {
                   Set(children.map(\.id)).count == children.count else { return false }
         }
         for record in records {
+            if agents.contains(record.accountID) {
+                guard record.agent2api?.valid == true, record.spend == nil,
+                      Agent2APIUsage.validModels(record.modelUsages),
+                      record.id == "\(record.accountID.uuidString)-\(Int(record.day.timeIntervalSince1970))" else { return false }
+            } else if record.agent2api != nil { return false }
             if gateways.contains(record.accountID) {
                 guard let window = record.workBuddy, window.valid, window.from == record.day,
                       window.to.timeIntervalSince(window.from) < 26 * 3600,

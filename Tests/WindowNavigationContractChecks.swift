@@ -475,6 +475,29 @@ struct WindowNavigationContractChecks {
         try check(try currentWindow() == nil && home.isVisible, "Deleted detail returns home instead of showing stale data")
         print("PASSED: hosted detail updates visible/hidden data without replacing the window; removal returns home")
 
+        let agent = AccountConfiguration(displayName: "Agent fixture", providerKind: .agent2api,
+            siteOrigin: URL(string: "http://127.0.0.1:3065")!, lowBalanceThreshold: nil)
+        let usage = Agent2APIUsage(requests: 11, tokens: 456, success: 10, cacheRate: nil, unpricedRequests: 1, estimatedUSD: nil)
+        let agentSnapshot = ProviderSnapshot(accountID: agent.id, balance: nil, todaySpend: nil, monthSpend: nil,
+            requestCount: 11, capabilities: [.requestCount, .todayUsage, .monthlyUsage], freshness: .fresh,
+            rate: AccountRate(accountID: agent.id, source: .providerNativeCurrency, nativeCurrency: .usd),
+            agent2api: Agent2APIReport(today: usage, month: usage))
+        try repository.upsertAccount(agent)
+        try repository.commitRefresh(agentSnapshot, dailyUsage: agentSnapshot.todayRecord(for: .agent2api, calendar: .current))
+        store.updateTemporalPresentation(at: agentSnapshot.fetchedAt)
+        guard let agentModel = store.accountModel(id: agent.id) else { throw NavigationCheckFailure(message: "Missing Agent2API") }
+        detail(agentModel)
+        try await eventually("Agent2API tokens and unpriced requests appear in detail") {
+            guard let content = try currentWindow()?.contentView else { return false }
+            let labels = accessibleText(in: content)
+            return labels.contains("今日 Token") && labels.contains("本月 Token") && labels.contains("1 次未定价")
+        }
+        try currentWindow()?.close()
+        try await settle()
+        try repository.deleteAccount(id: agent.id)
+        store.updateTemporalPresentation(at: Date())
+        print("PASSED: hosted Agent2API usage and pricing coverage")
+
         let gateway = AccountConfiguration(displayName: "Gateway detail fixture", providerKind: .workbuddy2api,
                                            siteOrigin: URL(string: "https://gateway.example.invalid")!)
         let child = ProviderSubAccountSnapshot(parentAccountID: gateway.id, externalID: "uid-1", displayName: "Gateway child fixture", availablePoints: 125)

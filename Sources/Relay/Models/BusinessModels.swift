@@ -330,10 +330,11 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
     public let creditMetrics: CreditMetrics?
     public let subAccounts: [ProviderSubAccountSnapshot]?
     public let workBuddy: WorkBuddyReport?
+    public let agent2api: Agent2APIReport?
 
     private enum CodingKeys: String, CodingKey {
         case accountID, balance, todaySpend, monthSpend, requestCount, modelUsages
-        case capabilities, freshness, fetchedAt, rate, creditMetrics, subAccounts, workBuddy
+        case capabilities, freshness, fetchedAt, rate, creditMetrics, subAccounts, workBuddy, agent2api
     }
 
     public init(from decoder: Decoder) throws {
@@ -351,6 +352,7 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
         creditMetrics = try c.decodeIfPresent(CreditMetrics.self, forKey: .creditMetrics)
         subAccounts = try c.decodeIfPresent([ProviderSubAccountSnapshot].self, forKey: .subAccounts)
         workBuddy = try c.decodeIfPresent(WorkBuddyReport.self, forKey: .workBuddy)
+        agent2api = try c.decodeIfPresent(Agent2APIReport.self, forKey: .agent2api)
     }
 
     public init(
@@ -366,7 +368,8 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
         rate: AccountRate,
         creditMetrics: CreditMetrics? = nil,
         subAccounts: [ProviderSubAccountSnapshot]? = nil,
-        workBuddy: WorkBuddyReport? = nil
+        workBuddy: WorkBuddyReport? = nil,
+        agent2api: Agent2APIReport? = nil
     ) {
         self.accountID = accountID
         self.balance = balance
@@ -381,6 +384,7 @@ public struct ProviderSnapshot: Codable, Sendable, Equatable {
         self.creditMetrics = creditMetrics
         self.subAccounts = subAccounts
         self.workBuddy = workBuddy
+        self.agent2api = agent2api
     }
 }
 
@@ -517,15 +521,18 @@ public struct DailyUsageRecord: Codable, Sendable, Equatable, Identifiable {
     /// nil means unavailable; [] means a known empty day.
     public let modelUsages: [ModelUsageSummary]?
     public let workBuddy: WorkBuddyWindow?
+    public let agent2api: Agent2APIUsage?
     public let updatedAt: Date
 
-    public init(accountID: UUID, day: Date, spend: MoneyValue?, modelUsages: [ModelUsageSummary]? = nil, workBuddy: WorkBuddyWindow? = nil, updatedAt: Date = Date()) {
+    public init(accountID: UUID, day: Date, spend: MoneyValue?, modelUsages: [ModelUsageSummary]? = nil, workBuddy: WorkBuddyWindow? = nil,
+                agent2api: Agent2APIUsage? = nil, updatedAt: Date = Date()) {
         self.id = "\(accountID.uuidString)-\(Int(day.timeIntervalSince1970))"
         self.accountID = accountID
         self.day = day
         self.spend = spend
         self.modelUsages = modelUsages
         self.workBuddy = workBuddy
+        self.agent2api = agent2api
         self.updatedAt = updatedAt
     }
 }

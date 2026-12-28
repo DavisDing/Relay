@@ -19,7 +19,7 @@ struct AccountPreferencesFields: View {
                     .toggleStyle(.switch).controlSize(.mini)
                     .frame(height: RelayVisualStyle.inputHeight)
             }
-            if provider != .workbuddy2api {
+            if !provider.isGateway {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("每月预算").font(RelayVisualStyle.fieldLabelFont).foregroundStyle(.secondary)
                     HStack(spacing: 8) {

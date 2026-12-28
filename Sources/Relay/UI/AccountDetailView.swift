@@ -95,9 +95,11 @@ public struct AccountDetailView: View {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 10) {
                     accountIdentity
-                    if account.kind == .workbuddy2api { creditDetails } else { metrics }
+                    if account.kind == .agent2api { agentDetails }
+                    else if account.kind == .workbuddy2api { creditDetails }
+                    else { metrics }
                     trendSection(points)
-                    usageMetrics(models: models)
+                    if account.kind != .agent2api { usageMetrics(models: models) }
                     if account.kind == .deepseek, deepSeekUsageReport?.coverage == .unsupported {
                         DeepSeekUsageSection(report: deepSeekUsageReport)
                     }
@@ -105,14 +107,14 @@ public struct AccountDetailView: View {
                         let items = account.kind == .workbuddy2api ? DailyModelUsageService.panelModels(panelDay(selectedModelDate))
                             : models.map { ModelUsageItem.items(from: $0, currency: account.currency) }
                         ModelAnalysisPanel(items: items, dateLabel: selectedModelDateLabel,
-                            scope: account.kind == .workbuddy2api ? .dailyCredits : .dailySpend,
+                            scope: modelScope,
                             unavailableMessage: account.kind == .workbuddy2api
                                 ? "该日网关模型明细不可用。"
                                 : historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate)
                                     ? "当天暂无可用模型明细，请刷新账户。"
                                     : "该日期暂无可用模型明细，可在编辑账户中回填历史。")
                     }
-                    if account.kind != .workbuddy2api, monthlyBudget != nil, let id = UUID(uuidString: account.id) {
+                    if !account.kind.isGateway, monthlyBudget != nil, let id = UUID(uuidString: account.id) {
                         DisclosureGroup("本月预算与提醒") {
                             BudgetAccountPanel(budget: monthlyBudget, snapshot: budgetSnapshot,
                                                accountID: id, provider: account.kind)
@@ -221,6 +223,47 @@ public struct AccountDetailView: View {
         guard let usage else { return "未获取用量" }
         func count(_ value: Int64?) -> String { value?.formatted() ?? "未知" }
         return "尝试 \(usage.requests.formatted())，失败 \(count(usage.errors))，总 Token \(count(usage.totalTokens))，输入 \(count(usage.promptTokens))，输出 \(count(usage.completionTokens))，缓存命中 \(count(usage.cacheHitTokens))，未命中 \(count(usage.cacheMissTokens))"
+    }
+
+    private var modelScope: ModelAnalysisScope {
+        if account.kind == .agent2api { return .dailyEstimate }
+        return account.kind == .workbuddy2api ? .dailyCredits : .dailySpend
+    }
+
+    private var selectedAgentUsage: Agent2APIUsage? {
+        guard account.kind == .agent2api, let id = historyAccountID else { return nil }
+        return historyRecords?.filter { $0.accountID == id && historyCalendar.isDate($0.day, inSameDayAs: selectedModelDate) }
+            .max { $0.updatedAt < $1.updatedAt }?.agent2api
+    }
+
+    private var agentDetails: some View {
+        let day = selectedAgentUsage
+        let month = budgetSnapshot.flatMap {
+            historyCalendar.isDate($0.fetchedAt, equalTo: presentationDate, toGranularity: .month) ? $0.agent2api?.month : nil
+        }
+        return HStack(spacing: 12) {
+            agentMetrics(selectedModelDateLabel, usage: day)
+            Divider()
+            agentMetrics("本月", usage: month)
+        }
+        .font(.caption2).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+        .padding(12).relaySummarySurface()
+    }
+
+    private func agentMetrics(_ label: String, usage: Agent2APIUsage?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label + " Token").foregroundStyle(.secondary)
+            Text(usage.map { RelayNumberFormatter.tokens($0.tokens) } ?? "—")
+                .font(.title2.weight(.semibold)).help(usage?.tokens.formatted() ?? "未知")
+            Text("请求 " + (usage?.requests.formatted() ?? "—"))
+            Text("成功率 " + (usage?.successRate.map(RelayNumberFormatter.percent) ?? "—"))
+            Text("缓存占比 " + (usage?.cacheRate.map(RelayNumberFormatter.percent) ?? "—"))
+            if let count = usage?.unpricedRequests, count > 0 {
+                Text("\(count.formatted()) 次未定价").foregroundStyle(.secondary)
+            } else {
+                Text("估算 " + (usage?.estimatedUSD.map { RelayNumberFormatter.money($0, currency: .usd) } ?? "—"))
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var creditDetails: some View {
@@ -419,11 +462,11 @@ public struct AccountDetailView: View {
     private func trendSection(_ points: [DailySpendPoint]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("消费趋势")
+                Text(account.kind == .agent2api ? "用量趋势" : "消费趋势")
                     .font(RelayVisualStyle.sectionFont).accessibilityAddTraits(.isHeader)
                     .help(trendExplanation).accessibilityHint(trendExplanation)
                 Spacer()
-                Text("近 7 日 · " + (account.kind == .workbuddy2api ? "积分" : account.currency.rawValue))
+                Text("近 7 日 · " + (account.kind == .agent2api ? "Token" : account.kind == .workbuddy2api ? "积分" : account.currency.rawValue))
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
             }
@@ -433,13 +476,13 @@ public struct AccountDetailView: View {
                 VStack(spacing: 7) {
                     Image(systemName: "chart.line.uptrend.xyaxis").font(.system(size: 18)).foregroundStyle(.tertiary)
                     Text("暂未积累趋势数据").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(account.kind == .workbuddy2api ? "可在编辑网关中回填历史，缺日不补零。" : "成功采集后形成趋势，缺失日期为未知。")
+                    Text(account.kind.isGateway ? "可在编辑网关中回填历史，缺日不补零。" : "成功采集后形成趋势，缺失日期为未知。")
                         .font(.system(size: 9)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity).frame(height: 94)
             } else {
                 AdaptiveLineChart(dataPoints: points,
-                    unit: account.kind == .workbuddy2api ? "积分" : account.currency.symbol,
+                    unit: account.kind == .agent2api ? "Token" : account.kind == .workbuddy2api ? "积分" : account.currency.symbol,
                     isCompact: true, weekEnding: presentationDate, calendar: historyCalendar) { point in
                         selectedTrendDay = point?.day
                     }
@@ -450,6 +493,7 @@ public struct AccountDetailView: View {
 
     private var trendExplanation: String {
         account.kind == .pipio ? "历史按已完成日期查询，今天由正常刷新更新。"
+            : account.kind == .agent2api ? "仅统计网关请求。按网关自然日显示，历史无记录时留空。"
             : account.kind == .workbuddy2api ? "按本机自然日显示面板已记录的积分，缺少样本时留空。"
             : "平台历史使用手动填写的 userToken，按北京时间统计；缺失日期为未知。"
     }
@@ -469,7 +513,12 @@ public struct AccountDetailView: View {
 
     @ViewBuilder
     private var historyCoverageControls: some View {
-        if let historyRecords, let id = historyAccountID {
+        if account.kind == .agent2api {
+            let count = displayedHistoryPoints.count
+            if count < 7 {
+                Text("网关用量 \(count)/7 天 · 缺失日期为未知").font(.system(size: 9)).foregroundStyle(.secondary)
+            }
+        } else if let historyRecords, let id = historyAccountID {
             let coverage = HistoryCoverage.calculate(records: historyRecords, accountID: id,
                 days: 7, now: presentationDate, calendar: historyCalendar, currency: account.currency,
                 panel: account.kind == .workbuddy2api, uid: account.externalID, realm: account.panelInfo?.realm)

@@ -74,7 +74,7 @@ public enum DataTransferService {
         formatter.timeZone = calendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         let rows = data.dailyUsage.filter { record in
-            guard accounts[record.accountID]?.providerKind != .workbuddy2api else { return false }
+            guard accounts[record.accountID]?.providerKind.isGateway != true else { return false }
             let day = calendar.startOfDay(for: record.day)
             return day >= first && day <= last && accounts[record.accountID] != nil && (accountIDs?.contains(record.accountID) ?? true)
         }.sorted {
@@ -146,12 +146,13 @@ public enum DataTransferService {
                   account.displayName.count <= 200,
                   let components = URLComponents(url: account.siteOrigin, resolvingAgainstBaseURL: false),
                   (components.scheme?.lowercased() == "https" ||
-                    (account.providerKind == .workbuddy2api && components.scheme?.lowercased() == "http" &&
+                    (account.providerKind.isGateway && components.scheme?.lowercased() == "http" &&
                       ["localhost", "127.0.0.1", "::1", "[::1]"].contains(components.host?.lowercased() ?? ""))),
                   let host = components.host, !host.isEmpty,
                   components.user == nil, components.password == nil,
                   components.query == nil, components.fragment == nil,
                   components.path.isEmpty || components.path == "/",
+                  account.providerKind != .agent2api || (account.monthlyBudget == nil && account.lowBalanceThreshold == nil && account.manualUSDToCNY == nil),
                   account.sortOrder >= 0, account.sortOrder <= 1_000_000,
                   account.createdAt.timeIntervalSince1970.isFinite,
                   account.updatedAt.timeIntervalSince1970.isFinite,

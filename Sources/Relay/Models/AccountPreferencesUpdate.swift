@@ -10,7 +10,7 @@ public enum AccountPreferencesUpdate: Sendable {
 public enum AccountPreferencesValidation {
     public static func validate(monthlyBudget: MoneyValue?, groupName: String?, provider: ProviderKind) throws {
         if let monthlyBudget {
-            guard provider != .workbuddy2api else { throw AccountPreferencesError.unsupportedBudget }
+            guard !provider.isGateway else { throw AccountPreferencesError.unsupportedBudget }
             guard !monthlyBudget.amount.isNaN, monthlyBudget.amount > 0 else {
                 throw AccountPreferencesError.invalidBudget
             }

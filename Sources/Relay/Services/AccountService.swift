@@ -42,7 +42,7 @@ extension AccountDraft {
         if isBlank(displayName) { fields.append("账号显示名称") }
         if isBlank(baseURL) { fields.append("站点地址") }
         if providerKind == .pipio, isBlank(credential.pipioUserID) { fields.append("Pipio 用户 ID") }
-        if isBlank(credential.secret) { fields.append(providerKind == .pipio ? "Pipio 系统令牌" : (providerKind == .workbuddy2api ? "网关 API Key" : "DeepSeek API Key")) }
+        if isBlank(credential.secret) { fields.append(providerKind == .pipio ? "Pipio 系统令牌" : (providerKind.isGateway ? "网关 API Key" : "DeepSeek API Key")) }
         if !fields.isEmpty { throw AccountServiceError.missingRequiredFields(fields) }
     }
 }
@@ -86,7 +86,7 @@ public final class AccountService {
             now: Date(),
             calendar: calendar
         )
-        if draft.providerKind != .workbuddy2api, draft.lowBalanceThreshold == nil,
+        if !draft.providerKind.isGateway, draft.lowBalanceThreshold == nil,
            (snapshot.balance?.currency ?? snapshot.rate.nativeCurrency) == settings.baseCurrency {
             guard MoneyValue.isValidAmount(settings.defaultLowBalanceThreshold) else { throw AccountServiceError.invalidThreshold }
             account.lowBalanceThreshold = settings.defaultLowBalanceThreshold
@@ -144,7 +144,7 @@ public final class AccountService {
 
     private func makeAccount(from draft: AccountDraft) throws -> AccountConfiguration {
         try draft.validateRequiredFields()
-        if draft.providerKind != .workbuddy2api, let threshold = draft.lowBalanceThreshold,
+        if !draft.providerKind.isGateway, let threshold = draft.lowBalanceThreshold,
            !MoneyValue.isValidAmount(threshold) { throw AccountServiceError.invalidThreshold }
         try AccountPreferencesValidation.validate(monthlyBudget: draft.monthlyBudget, groupName: draft.groupName, provider: draft.providerKind)
         let name = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -159,8 +159,8 @@ public final class AccountService {
             origin = try ProviderURLNormalizer.pipio(from: inputURL).origin
         case .deepseek:
             origin = try ProviderURLNormalizer.secureOrigin(from: inputURL)
-        case .workbuddy2api:
-            origin = try ProviderURLNormalizer.workbuddyOrigin(from: inputURL)
+        case .workbuddy2api, .agent2api:
+            origin = try ProviderURLNormalizer.gatewayOrigin(from: inputURL)
         case .custom:
             throw ProviderError.unsupportedProvider
         }
@@ -173,7 +173,7 @@ public final class AccountService {
             isEnabled: true,
             // A base-currency preference cannot be treated as an FX rate. Keep the
             // product default for other currencies unless an explicit native value is given.
-            lowBalanceThreshold: draft.providerKind == .workbuddy2api ? nil : (draft.lowBalanceThreshold ?? RelaySettings.initialLowBalanceThreshold),
+            lowBalanceThreshold: draft.providerKind.isGateway ? nil : (draft.lowBalanceThreshold ?? RelaySettings.initialLowBalanceThreshold),
             monthlyBudget: draft.monthlyBudget,
             groupName: AccountOrganizationService.normalizedGroup(draft.groupName),
             isPinned: draft.isPinned,
@@ -193,7 +193,7 @@ public final class AccountService {
     ) async throws {
         guard let original = try repository.account(id: accountID) else { throw AccountServiceError.accountChanged }
         var account = original
-        if account.providerKind != .workbuddy2api, let lowBalanceThreshold,
+        if !account.providerKind.isGateway, let lowBalanceThreshold,
            !MoneyValue.isValidAmount(lowBalanceThreshold) { throw AccountServiceError.invalidThreshold }
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw AccountServiceError.missingRequiredFields(["账号显示名称"]) }
@@ -204,7 +204,7 @@ public final class AccountService {
             account.isPinned = isPinned
         }
 
-        if case let .set(value) = manualUSDToCNY {
+        if case let .set(value) = manualUSDToCNY, account.providerKind != .agent2api {
             if let value, !USDToCNYRate.isValid(value) {
                 throw AccountServiceError.invalidExchangeRate
             }
@@ -230,11 +230,14 @@ public final class AccountService {
         }
 
         if let replacementBaseURL {
-            guard account.providerKind == .workbuddy2api,
+            guard account.providerKind.isGateway,
                   let url = URL(string: replacementBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                 throw ProviderError.invalidBaseURL
             }
-            account.siteOrigin = try ProviderURLNormalizer.workbuddyOrigin(from: url)
+            account.siteOrigin = try ProviderURLNormalizer.gatewayOrigin(from: url)
+            if account.providerKind == .agent2api, account.siteOrigin != original.siteOrigin, replacementCredential == nil {
+                throw AccountServiceError.missingRequiredFields(["新站点的网关 API Key"])
+            }
         }
 
         var effectiveCredential = previousCredential
@@ -282,7 +285,7 @@ public final class AccountService {
         }
 
         account.displayName = name
-        account.lowBalanceThreshold = account.providerKind == .workbuddy2api ? nil : lowBalanceThreshold
+        account.lowBalanceThreshold = account.providerKind.isGateway ? nil : lowBalanceThreshold
         account.updatedAt = nextUpdateDate(after: account.updatedAt)
         do {
             try Task.checkCancellation()

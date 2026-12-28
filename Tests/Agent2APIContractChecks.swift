@@ -1,0 +1,177 @@
+import Foundation
+
+private struct AgentCheckError: Error, CustomStringConvertible {
+    let description: String
+    init(_ message: String) { description = message }
+}
+
+private actor AgentFixture: HTTPClient {
+    enum Mode { case normal, empty, wrongDate, wrongOrigin, duplicate, invalid, status(Int), wrongPanel }
+    private var mode = Mode.normal
+    private(set) var requests: [URLRequest] = []
+    func set(_ mode: Mode) { self.mode = mode }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        guard let url = request.url, request.httpMethod == "GET", !request.httpShouldHandleCookies,
+              request.value(forHTTPHeaderField: "Authorization") == nil else { throw AgentCheckError("Unexpected request") }
+        func response(_ body: String, status: Int = 200) -> (Data, HTTPURLResponse) {
+            (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                               headerFields: ["Retry-After": "42"])!)
+        }
+        let key = request.value(forHTTPHeaderField: "X-API-Key")
+        if url.path == "/api/panel/status" {
+            guard key == nil, url.query == nil else { throw AgentCheckError("Public probe carried key") }
+            if case .wrongPanel = mode { return response("<html>login</html>") }
+            return response(#"{"success":true,"data":{"registered":true,"version":"fixture"}}"#)
+        }
+        guard url.path == "/api/stats/summary", key == "fixture-key",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+            throw AgentCheckError("Wrong authenticated endpoint or key")
+        }
+        if case .status(let code) = mode { return response("private-error", status: code) }
+        let query = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        if query == ["range":"today", "view":"requestCount"] {
+            return response(#"{"success":true,"data":{"range":"today","overview":{"requests":3}}}"#)
+        }
+        guard query["origin"] == "gateway", let range = query["range"], ["month", "custom"].contains(range)
+        else { throw AgentCheckError("Report scope") }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        let end = query["endDate"] ?? formatter.string(from: Date())
+        let start = query["startDate"] ?? String(end.prefix(8)) + "01"
+        var origin = "gateway"
+        var date = end
+        let metrics = #""requests":3,"tokens":400,"success":2,"costUsd":1.25,"unpricedRequests":1,"cacheRate":0.25"#
+        var rows = """
+        {"date":"\(end)",\(metrics),"models":[
+        {"model":"a","tokens":400,"requests":2,"costUsd":1.25,"unpricedRequests":0},
+        {"model":"b","tokens":0,"requests":1,"costUsd":0,"unpricedRequests":1}]}
+        """
+        switch mode {
+        case .wrongDate: date = "1999-12-31"
+        case .wrongOrigin: origin = "all"
+        case .duplicate: rows += "," + rows
+        case .invalid: rows = rows.replacingOccurrences(of: "400", with: "-1")
+        case .empty: rows = "{\"date\":\"\(end)\",\"requests\":0,\"tokens\":0,\"models\":[],\"unpricedRequests\":0,\"costUsd\":0}"
+        default: break
+        }
+        if range == "custom", start != end {
+            rows += ",{\"date\":\"\(start)\",\"requests\":0,\"tokens\":0,\"models\":[]}"
+        }
+        return response("""
+        {"success":true,"data":{"range":"\(range)","origin":"\(origin)","startDate":"\(start)","endDate":"\(date)",
+        "overview":{\(metrics)},"dailyTrend":[\(rows)],"apiKeys":[{"label":"private-label"}],"clientIps":["private-ip"]}}
+        """)
+    }
+}
+
+enum Agent2APIContractChecks {
+    private static func check(_ condition: Bool, _ message: String) throws {
+        if !condition { throw AgentCheckError(message) }
+    }
+
+    @MainActor static func run() async throws {
+        let client = AgentFixture()
+        let registry = ProviderAdapterRegistry.production(client: client)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("relay.json")
+        let repository = try FileLocalRepository(fileURL: url)
+        let credentials = InMemoryCredentialStore()
+        let service = AccountService(repository: repository, credentialStore: credentials, adapters: registry, calendar: calendar)
+        let draft = AccountDraft(displayName: "agent-fixture", providerKind: .agent2api,
+            baseURL: "http://127.0.0.1:3065/v1?discard=1", credential: ProviderCredential(secret: "fixture-key"))
+        await client.set(.wrongPanel)
+        do {
+            _ = try await service.probe(draft)
+            throw AgentCheckError("Accepted wrong panel")
+        } catch ProviderError.incompatibleResponse {}
+        try check(await client.requests.count == 1, "Wrong service must not get the secret")
+        await client.set(.normal)
+        let account = try await service.addAccount(draft)
+        try check(account.lowBalanceThreshold == nil && account.siteOrigin.absoluteString == "http://127.0.0.1:3065",
+                  "Gateway address or threshold")
+        let reopened = try FileLocalRepository(fileURL: url)
+        let data = try reopened.syncData()
+        guard let snapshot = data.snapshots.first, let report = snapshot.agent2api else { throw AgentCheckError("Missing report") }
+        try check(snapshot.todaySpend == nil && snapshot.balance == nil && snapshot.monthSpend == nil &&
+                  report.today.estimatedUSD == nil && report.today.tokens == 400 && report.month.success == 2 &&
+                  report.today.cacheRate == Decimal(string: "0.25"), "Partial pricing or monthly totals")
+        try check(snapshot.modelUsages?.first?.spend?.amount == Decimal(string: "1.25") &&
+                  snapshot.modelUsages?.last?.spend == nil && snapshot.modelUsages?.last?.tokenCount == 0,
+                  "Model prices, zero tokens and unknown estimates")
+        try check(data.dailyUsage.count == 2 && data.dailyUsage.allSatisfy { $0.spend == nil && $0.agent2api?.requests == 3 },
+                  "Seed and skip synthetic history")
+        let backup = try DataTransferService.exportBackup(data)
+        let restored = try DataTransferService.decodeBackup(backup)
+        let config = try DataTransferService.exportConfiguration(data)
+        _ = try DataTransferService.previewConfiguration(config, existingAccountIDs: [])
+        let csv = try DataTransferService.exportUsageCSV(data, from: .distantPast, through: Date())
+        try check(restored.dailyUsage == data.dailyUsage && restored.snapshots.first?.agent2api == report &&
+                  !String(decoding: csv, as: UTF8.self).contains("agent-fixture"), "Backup and monetary CSV")
+        for bytes in [backup, config, try Data(contentsOf: url)] {
+            let text = String(decoding: bytes, as: UTF8.self)
+            try check(!text.contains("fixture-key") && !text.contains("private-") && !text.contains("discard"), "Leaked fields")
+        }
+        let store = RelayStore(repository: reopened, credentialStore: credentials, adapters: registry,
+                               calendar: calendar, automaticallyRefresh: false)
+        store.updateTemporalPresentation(at: snapshot.fetchedAt)
+        try check(store.agentUsage(for: [account.id])?.requests == 3 && store.todaySpendTotalCNY.value == nil &&
+                  store.accountDetail(for: account.id.uuidString)?.spendPoints.map(\.amount) == [400,400], "Dashboard projection")
+        store.updateTemporalPresentation(at: snapshot.fetchedAt.addingTimeInterval(86400))
+        try check(store.agentUsage(for: [account.id]) == nil, "Stale day")
+        let coordinator = RefreshCoordinator(repository: reopened, credentialStore: credentials, adapters: registry,
+                                             calendar: calendar, maxRetryCount: 0)
+        coordinator.startHistoryBackfill(accountID: account.id, days: 30)
+        for _ in 0..<30000 {
+            if coordinator.historyBackfillStates[account.id]?.isActive == false { break }
+            await Task.yield()
+        }
+        try check(coordinator.historyBackfillStates[account.id]?.availableDays == 1, "Batch history")
+        let calls = await client.requests
+        try check(calls.count == 6 && calls.last?.url?.query?.contains("range=custom") == true, "One request per date range")
+        let original = calls[3]
+        var proposed = original
+        proposed.url = URL(string: "http://127.0.0.1:3065/api/accounts/export")!
+        try check(ProviderRedirectPolicy.redirectedRequest(original: original, proposed: proposed) == nil, "Redirect to other route")
+        proposed.url = URL(string: "http://127.0.0.1:3065/api/stats/summary?range=all")!
+        try check(ProviderRedirectPolicy.redirectedRequest(original: original, proposed: proposed) == nil, "Redirect to other query")
+        for target in ["http://gateway.invalid", "https://user@gateway.invalid"] {
+            do {
+                _ = try ProviderURLNormalizer.gatewayOrigin(from: URL(string: target)!)
+                throw AgentCheckError("Accepted insecure address")
+            } catch is ProviderError {}
+        }
+        do {
+            try await service.updateAccount(accountID: account.id, displayName: "other", lowBalanceThreshold: nil,
+                                             replacementBaseURL: "https://other.invalid")
+            throw AgentCheckError("Sent old key to new site")
+        } catch AccountServiceError.missingRequiredFields {}
+        try check(await client.requests.count == calls.count, "Site edit leaked a request")
+        for mode in [AgentFixture.Mode.wrongDate, .wrongOrigin, .duplicate, .invalid, .status(401), .status(403)] {
+            await client.set(mode)
+            let result = await coordinator.refreshAll()
+            let expected: ProviderError
+            switch mode {
+            case .status(401): expected = .unauthorized
+            case .status(403): expected = .forbidden
+            default: expected = .incompatibleResponse
+            }
+            try check(result.first?.error == expected, "Unexpected report error")
+            try check(try reopened.snapshot(accountID: account.id) == snapshot, "Failed refresh erased cached report")
+        }
+        await client.set(.empty)
+        let zero = await coordinator.refreshAll().first?.snapshot
+        try check(zero?.agent2api?.today.estimatedUSD == 0 && zero?.modelUsages == [], "Explicit zero")
+        await client.set(.status(429))
+        let limited = await coordinator.refreshAll()
+        try check(limited.first?.error == .rateLimited(retryAfter: 42), "Retry-After")
+        print("PASSED: Agent2API gateway reports, account lifecycle, history, redaction and error isolation")
+    }
+}

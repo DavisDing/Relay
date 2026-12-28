@@ -8,7 +8,8 @@ public extension ProviderAdapterRegistry {
         ProviderAdapterRegistry(adapters: [
             PipioAdapter(client: client, rateRefreshInterval: pipioRateRefreshInterval),
             DeepSeekAdapter(client: client),
-            WorkBuddy2APIAdapter(client: client)
+            WorkBuddy2APIAdapter(client: client),
+            Agent2APIAdapter(client: client)
         ])
     }
 }
