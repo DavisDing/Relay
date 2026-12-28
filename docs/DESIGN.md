@@ -166,7 +166,8 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 - SiteAccountGroup 保留站点完整成员与匹配成员。Pipio、DeepSeek 不产生中间层。同一网关多个配置只展示最近启用快照的内部账号。SiteAccountSection 按渠道 ID 或区域标识组织完整成员，并单独保存搜索结果。折叠状态只属于首页，手工分组仍继承父配置。
 - workbuddy2api 的 cn、global 分别显示国内、国际，其余归入未知区域。区域可用积分要求所有成员有读数。消耗只合计已测样本，覆盖不足时标记“今日已记录”。网关总量仍取原始网关汇总。
-- Agent2API 以 GET /api/accounts 补齐无活动账号，目录被拒绝或缺少路由时提示并展示报表可识别的账号。只保存展示名、渠道、必要状态及父 UUID 与上游账号 ID 的 SHA-256 摘要。详情按摘要解析，不依赖展示名。今日渠道来自今日 providers，子账号来自对应区间 accounts，独立解析 totalTokens。缺失不从网关分摊。日记录只增加账号摘要到用量的映射。模型仍由网关独占。
+- Agent2API 以 GET `/api/accounts` 补齐无活动账号。按上游 `api/accounts_list.rs` 与 `core/account_store/store_view.rs` 的快照结构读取 `data.accounts` 和 `data.providers` 的渠道名。空账号数组表示空池，字段缺失或结构错误时保留旧快照。目录接口返回 403 或 404 时提示并展示报表可识别的账号。
+- 只保存展示名、渠道、必要状态及父 UUID 与上游账号 ID 的 SHA-256 摘要。详情按摘要解析，不依赖展示名。今日渠道来自今日报表 providers，子账号来自对应区间 accounts，独立解析 totalTokens。缺失不从网关分摊。日记录只增加账号摘要到用量的映射。模型仍由网关独占。
 
 ### workbuddy2api-panel 账户与用量（IMPLEMENTED）
 

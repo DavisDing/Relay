@@ -33,10 +33,10 @@ public struct Agent2APIAdapter: ProviderAdapter {
         let month = try report.data.overview.usage()
         guard month.requests >= day.requests, month.tokens >= day.tokens else { throw ProviderError.incompatibleResponse }
         let models = try row.models(credential: credential)
-        let directory: [DirectoryEntry]?
+        let directory: Directory?
         do {
-            let entries: [DirectoryEntry] = try await get(account, credential: credential, directory: true)
-            directory = entries
+            let result: Directory = try await get(account, credential: credential, directory: true)
+            directory = result
         } catch ProviderError.forbidden {
             directory = nil
         } catch ProviderError.server(statusCode: 404) {
@@ -145,6 +145,16 @@ public struct Agent2APIAdapter: ProviderAdapter {
         let accounts, providers: [Breakdown]?
     }
 
+    // GET /api/accounts returns a snapshot in data, not a bare array.
+    // Require accounts so a malformed response cannot clear a known pool.
+    private struct Directory: Decodable {
+        struct Provider: Decodable {
+            let id, label: String?
+        }
+        let accounts: [DirectoryEntry]
+        let providers: [Provider]?
+    }
+
     private struct DirectoryEntry: Decodable {
         let id: String
         let displayName, name, nickname, provider: String?
@@ -181,7 +191,7 @@ public struct Agent2APIAdapter: ProviderAdapter {
 
     private func makeReport(_ parent: UUID, _ credential: ProviderCredential, day: Agent2APIUsage,
                             month: Agent2APIUsage, daily: Summary, monthly: Summary,
-                            directory: [DirectoryEntry]?) throws -> Agent2APIReport {
+                            directory: Directory?) throws -> Agent2APIReport {
         let secret = credential.secret.trimmingCharacters(in: .whitespacesAndNewlines)
         func safe(_ value: String?) -> String? {
             guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -207,9 +217,13 @@ public struct Agent2APIAdapter: ProviderAdapter {
             }
             report.todayProviders = totals
         }
+        // The directory also names providers with no activity this month.
+        for provider in directory?.providers ?? [] {
+            if let id = safe(provider.id), let label = safe(provider.label) { labels[id] = label }
+        }
         var entries: [String: DirectoryEntry] = [:]
         var ids: [String] = []
-        for entry in directory ?? [] {
+        for entry in directory?.accounts ?? [] {
             guard !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   entries[entry.id] == nil else { throw ProviderError.incompatibleResponse }
             entries[entry.id] = entry

@@ -6,7 +6,10 @@ private struct AgentCheckError: Error, CustomStringConvertible {
 }
 
 private actor AgentFixture: HTTPClient {
-    enum Mode { case normal, empty, wrongDate, wrongOrigin, duplicate, invalid, status(Int), wrongPanel, deniedList, duplicateMember }
+    enum Mode {
+        case normal, empty, wrongDate, wrongOrigin, duplicate, invalid, status(Int), wrongPanel
+        case deniedList, duplicateMember, missingAccounts, bareArray
+    }
     private var mode = Mode.normal
     private(set) var requests: [URLRequest] = []
     func set(_ mode: Mode) { self.mode = mode }
@@ -27,13 +30,19 @@ private actor AgentFixture: HTTPClient {
         }
         if url.path == "/api/accounts", key == "fixture-key", url.query == nil {
             if case .deniedList = mode { return response("denied", status: 403) }
-            if case .duplicateMember = mode { return response(#"{"success":true,"data":[{"id":"x"},{"id":"x"}]}"#) }
-            if case .empty = mode { return response(#"{"success":true,"data":[]}"#) }
+            if case .duplicateMember = mode { return response(#"{"success":true,"data":{"accounts":[{"id":"x"},{"id":"x"}]}}"#) }
+            if case .empty = mode { return response(#"{"success":true,"data":{"accounts":[],"providers":[]}}"#) }
+            if case .missingAccounts = mode { return response(#"{"success":true,"data":{"providers":[]}}"#) }
+            if case .bareArray = mode { return response(#"{"success":true,"data":[]}"#) }
+            // Agent2API v3.7.7: api/accounts_list.rs -> account_store/store_view.rs::snapshot.
             return response(#"""
-            {"success":true,"data":[
+            {"success":true,"data":{
+            "currentAccountId":"private-A","currentAccountIds":{"qoder":"private-A"},
+            "providers":[{"id":"qoder","label":"Qoder","count":2},{"id":"trae","label":"Trae","count":1}],
+            "hiddenAccounts":{"total":0},"accounts":[
             {"id":"private-A","displayName":"Alpha","provider":"qoder","enabled":true,"email":"private-mail"},
             {"id":"private-B","displayName":"Beta","provider":"qoder","needsRelogin":true},
-            {"id":"private-C","displayName":"Idle","provider":"trae","enabled":false}]}
+            {"id":"private-C","displayName":"Idle","provider":"trae","enabled":false}]}}
             """#)
         }
         guard url.path == "/api/stats/summary", key == "fixture-key",
@@ -112,6 +121,10 @@ enum Agent2APIContractChecks {
         } catch ProviderError.incompatibleResponse {}
         try check(await client.requests.count == 1, "Wrong service must not get the secret")
         await client.set(.normal)
+        let probe = try await service.probe(draft)
+        try check(probe.agent2api?.members.count == 3 && probe.agent2api?.members.last?.providerLabel == "Trae",
+                  "Probe reads data.accounts and directory labels even for idle channels")
+        let probeCount = await client.requests.count
         let account = try await service.addAccount(draft)
         try check(account.lowBalanceThreshold == nil && account.siteOrigin.absoluteString == "http://127.0.0.1:3065",
                   "Gateway address or threshold")
@@ -170,11 +183,11 @@ enum Agent2APIContractChecks {
             await Task.yield()
         }
         try check(coordinator.historyBackfillStates[account.id]?.availableDays == 1, "Batch history")
-        let calls = await client.requests
-        try check(calls.count == 10 && calls.filter { $0.url?.path == "/api/accounts" }.count == 1 &&
+        let calls = Array((await client.requests).dropFirst(probeCount))
+        try check(calls.count == 9 && calls.filter { $0.url?.path == "/api/accounts" }.count == 1 &&
                   calls.filter { $0.url?.query?.contains("range=custom") == true }.count == 4,
                   "One directory read, plus one range and one active-day read per history query")
-        let original = calls[3]
+        let original = calls[2]
         var proposed = original
         proposed.url = URL(string: "http://127.0.0.1:3065/api/accounts/export")!
         try check(ProviderRedirectPolicy.redirectedRequest(original: original, proposed: proposed) == nil, "Redirect to other route")
@@ -196,8 +209,9 @@ enum Agent2APIContractChecks {
                                              replacementBaseURL: "https://other.invalid")
             throw AgentCheckError("Sent old key to new site")
         } catch AccountServiceError.missingRequiredFields {}
-        try check(await client.requests.count == calls.count, "Site edit leaked a request")
-        for mode in [AgentFixture.Mode.wrongDate, .wrongOrigin, .duplicate, .invalid, .duplicateMember, .status(401), .status(403)] {
+        try check(await client.requests.count == probeCount + calls.count, "Site edit leaked a request")
+        for mode in [AgentFixture.Mode.wrongDate, .wrongOrigin, .duplicate, .invalid, .duplicateMember,
+                     .missingAccounts, .bareArray, .status(401), .status(403)] {
             await client.set(mode)
             let result = await coordinator.refreshAll()
             let expected: ProviderError
@@ -215,7 +229,9 @@ enum Agent2APIContractChecks {
                   restricted?.members.first?.key == uid, "Restricted directory retains measured accounts and stable IDs")
         await client.set(.empty)
         let zero = await coordinator.refreshAll().first?.snapshot
-        try check(zero?.agent2api?.today.estimatedUSD == 0 && zero?.modelUsages == [], "Explicit zero")
+        try check(zero?.agent2api?.today.estimatedUSD == 0 && zero?.modelUsages == [] &&
+                  zero?.agent2api?.members.isEmpty == true && zero?.agent2api?.directoryUnavailable == false,
+                  "Explicit zero with a confirmed empty account list")
         await client.set(.status(429))
         let limited = await coordinator.refreshAll()
         try check(limited.first?.error == .rateLimited(retryAfter: 42), "Retry-After")
