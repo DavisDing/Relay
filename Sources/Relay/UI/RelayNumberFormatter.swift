@@ -12,6 +12,8 @@ struct AgentQuotaPresentation {
     let full: String
     let consumption: String
     let cached: Bool
+    let burnCached: Bool
+    let consumptionHelp: String
 
     init(_ quota: AgentDashboardQuota, hidden: Bool) {
         guard !hidden else {
@@ -19,6 +21,8 @@ struct AgentQuotaPresentation {
             full = "••••"
             consumption = "今日消耗 ••••"
             cached = false
+            burnCached = false
+            consumptionHelp = consumption
             return
         }
         func short(_ reading: AgentQuotaAmount) -> String {
@@ -27,7 +31,7 @@ struct AgentQuotaPresentation {
         let fallback = quota.unlimited ? "不限" : quota.mixedUnits ? "多种单位" : "—"
         compact = quota.available.map(short) ?? fallback
         let exact = quota.available?.displayText ?? fallback
-        if let date = quota.cachedAt, quota.available != nil || quota.unlimited {
+        if let date = quota.cachedAt {
             full = exact + " · 缓存采样 " + date.formatted(date: .omitted, time: .shortened)
             cached = true
         } else {
@@ -38,6 +42,13 @@ struct AgentQuotaPresentation {
             consumption = (quota.partial ? "今日已记录 " : "今日消耗 ") + short(burn)
         } else {
             consumption = "今日消耗 —"
+        }
+        if let date = quota.burnCachedAt {
+            burnCached = true
+            consumptionHelp = consumption + " · 缓存采样 " + date.formatted(date: .omitted, time: .shortened)
+        } else {
+            burnCached = false
+            consumptionHelp = consumption
         }
     }
 }

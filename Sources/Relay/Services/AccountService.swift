@@ -91,9 +91,7 @@ public final class AccountService {
             guard MoneyValue.isValidAmount(settings.defaultLowBalanceThreshold) else { throw AccountServiceError.invalidThreshold }
             account.lowBalanceThreshold = settings.defaultLowBalanceThreshold
         }
-        let historyCalendar = account.providerKind == .deepseek
-            ? DeepSeekUsageService.historyCalendar
-            : calendar
+        let historyCalendar = account.providerKind.reportingCalendar(fallback: calendar)
 
         var history: [DailyUsageRecord]
         do {

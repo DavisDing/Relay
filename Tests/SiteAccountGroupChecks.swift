@@ -84,6 +84,24 @@ enum SiteAccountGroupChecks {
         try check(samePool.first?.matchingAccounts.count == 2 && samePool.first?.accounts.count == 3 &&
                   samePool.first?.sections.first?.availablePoints == 200, "One gateway pool per origin, region search")
 
+        var newestKey = secondKey
+        newestKey.lastUpdated = Date()
+        let firstConfig = AccountConfiguration(id: UUID(uuidString: gateway.id)!, displayName: gateway.name,
+            providerKind: .workbuddy2api, siteOrigin: URL(string: gateway.baseURL)!, groupName: "Group A")
+        let secondConfig = AccountConfiguration(id: UUID(uuidString: newestKey.id)!, displayName: newestKey.name,
+            providerKind: .workbuddy2api, siteOrigin: URL(string: newestKey.baseURL)!, groupName: "Group B")
+        let configs = [firstConfig, secondConfig]
+        let sameSiteParents = [gateway, newestKey]
+        try check(SiteAccountGroup.groups(parents: sameSiteParents, dashboardAccounts: panelRows + [duplicate],
+            configurations: configs, group: "Group A").isEmpty, "Group matches only the visible key")
+        try check(SiteAccountGroup.groups(parents: sameSiteParents, dashboardAccounts: panelRows + [duplicate],
+            configurations: configs, query: gateway.name + " missing").isEmpty, "Unmatched parent search")
+        try check(SiteAccountGroup.groups(parents: sameSiteParents, dashboardAccounts: panelRows + [duplicate],
+            configurations: configs, query: "Group A").isEmpty, "Search matches only the visible key")
+        try check(SiteAccountGroup.groups(parents: sameSiteParents, dashboardAccounts: panelRows,
+            configurations: configs, group: "Group B").first?.accounts.map(\.id) == [newestKey.id],
+            "Latest empty pool shows only its parent")
+
         try providerCalendarTrend()
 
         // Exercise the actual store projection and aggregation used by the home UI.

@@ -12,7 +12,8 @@ public struct Agent2APIUsage: Codable, Sendable, Equatable {
     var valid: Bool {
         requests >= 0 && tokens >= 0 &&
         (success.map { (0...requests).contains($0) } ?? true) &&
-        (cacheRate.map { (0...1).contains($0) } ?? true) &&
+        // Some upstreams exclude cached tokens from the input denominator.
+        (cacheRate.map { $0.isFinite && $0 >= 0 } ?? true) &&
         (unpricedRequests.map { (0...requests).contains($0) } ?? true) &&
         (estimatedUSD.map { unpricedRequests == 0 && MoneyValue.isValidAmount($0) } ?? true)
     }
@@ -70,8 +71,7 @@ public struct Agent2APIReport: Codable, Sendable, Equatable {
     var directoryUnavailable = false
 
     func missingActivity(monthly: Bool) -> AgentMissingActivity {
-        guard !directoryUnavailable else { return .unknown }
-        return AgentMissingActivity(total: monthly ? month : today, rows: monthly ? monthAccounts : todayAccounts)
+        AgentMissingActivity(total: monthly ? month : today, rows: monthly ? monthAccounts : todayAccounts)
     }
 
     var valid: Bool {
@@ -123,6 +123,27 @@ struct AgentQuotaAmount: Codable, Equatable, Sendable {
     }
 }
 
+struct AgentDailyBurn: Codable, Equatable, Sendable {
+    let amount: AgentQuotaAmount
+    let firstAt: Date
+    let currentAt: Date
+    let resets: Int
+
+    var valid: Bool {
+        amount.valid && resets >= 0 && firstAt.timeIntervalSince1970 > 0 && firstAt <= currentAt
+            && currentAt.timeIntervalSince(firstAt) <= 26 * 3600
+    }
+
+    func partial(calendar: Calendar) -> Bool {
+        resets > 0 || firstAt > calendar.startOfDay(for: currentAt)
+    }
+
+    func applies(at now: Date, calendar: Calendar) -> Bool {
+        valid && currentAt <= now.addingTimeInterval(60) && calendar.isDate(firstAt, inSameDayAs: now)
+            && calendar.isDate(currentAt, inSameDayAs: now)
+    }
+}
+
 struct Agent2APIQuota: Codable, Equatable, Sendable {
     enum State: String, Codable, Sendable {
         case measured, missing, denied, unavailable, failed, stale
@@ -133,23 +154,27 @@ struct Agent2APIQuota: Codable, Equatable, Sendable {
     var unlimited = false
     var frozen: AgentQuotaAmount?
     var dailyUsed: AgentQuotaAmount?
-    var dailyBurn: AgentQuotaAmount?
+    var burn: AgentDailyBurn?
     var plan: String?
     var nextPackExpiry: Date?
 
     var valid: Bool {
-        guard state == .measured else {
-            return self == Agent2APIQuota(state: state)
-        }
+        guard burn?.valid ?? true else { return false }
+        guard state == .measured else { return self == Agent2APIQuota(state: state, burn: burn) }
         guard let sampledAt, sampledAt.timeIntervalSince1970 > 0,
               !unlimited || available == nil,
               nextPackExpiry.map({ $0 > sampledAt }) ?? true,
               plan.map(Agent2APIMember.validText) ?? true else { return false }
-        return [available, frozen, dailyUsed, dailyBurn].compactMap { $0 }.allSatisfy(\.valid)
+        return [available, frozen, dailyUsed].compactMap { $0 }.allSatisfy(\.valid)
     }
 }
 
 extension DailyUsageRecord {
+    func missingAgentActivity(for key: String) -> AgentMissingActivity {
+        guard let agent2api, agentAccounts?[key] == nil else { return .unknown }
+        return AgentMissingActivity(total: agent2api, rows: agentAccounts)
+    }
+
     func agentUsage(uid: String?) -> Agent2APIUsage? {
         guard let uid else { return agent2api }
         return agentAccounts?[uid]

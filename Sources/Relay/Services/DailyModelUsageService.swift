@@ -15,9 +15,17 @@ public enum DailyModelUsageService {
             .map { (calendar.startOfDay(for: $0.day), $0) }, uniquingKeysWith: { $0.updatedAt > $1.updatedAt ? $0 : $1 })
         return days.values.sorted { $0.day < $1.day }.compactMap { record in
             if provider == .agent2api {
-                guard let usage = record.agentUsage(uid: uid), usage.valid else { return nil }
+                let tokens: Int64
+                if let usage = record.agentUsage(uid: uid), usage.valid {
+                    tokens = usage.tokens
+                } else if let uid {
+                    switch record.missingAgentActivity(for: uid) {
+                    case .idle, .zeroTokens: tokens = 0
+                    case .unknown: return nil
+                    }
+                } else { return nil }
                 return DailySpendPoint(id: record.id, dateString: formatter.string(from: record.day),
-                                       amount: Decimal(usage.tokens), day: record.day)
+                                       amount: Decimal(tokens), day: record.day)
             }
             if provider == .workbuddy2api {
                 guard record.day == calendar.startOfDay(for: record.day),

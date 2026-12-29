@@ -8,9 +8,10 @@ struct AgentDashboardQuota: Sendable {
     let dailyBurn: AgentQuotaAmount?
     let partial: Bool
     let cachedAt: Date?
+    let burnCachedAt: Date?
     let mixedUnits: Bool
 
-    init(_ accounts: [AccountModel]) {
+    init(_ accounts: [AccountModel], channel: Bool = false) {
         func sum(_ values: [AgentQuotaAmount]) -> AgentQuotaAmount? {
             guard let unit = values.first?.unit, !unit.isEmpty, values.allSatisfy({ $0.unit == unit }) else { return nil }
             let result = AgentQuotaAmount(value: values.reduce(Decimal.zero) { $0 + $1.value }, unit: unit)
@@ -20,7 +21,7 @@ struct AgentDashboardQuota: Sendable {
         let burns = accounts.compactMap(\.agentDailyBurn)
         unlimited = !accounts.isEmpty && accounts.allSatisfy(\.agentUnlimited)
         mixedUnits = Set(balances.map(\.unit)).count > 1
-        let unknownGroup = accounts.count > 1 && accounts.contains { $0.agentMember?.provider == "unknown" }
+        let unknownGroup = channel && accounts.count > 1 && accounts.contains { $0.agentMember?.provider == "unknown" }
         if accounts.count == 1 {
             available = balances.first
             dailyBurn = burns.first
@@ -29,7 +30,8 @@ struct AgentDashboardQuota: Sendable {
             dailyBurn = !unknownGroup ? sum(burns) : nil
         }
         cachedAt = accounts.compactMap(\.agentCachedAt).min()
-        partial = burns.count < accounts.count || cachedAt != nil
+        burnCachedAt = accounts.compactMap(\.agentBurnCachedAt).min()
+        partial = burns.count < accounts.count || burnCachedAt != nil || accounts.contains(where: \.agentBurnPartial)
     }
 }
 
@@ -42,7 +44,7 @@ struct SiteAccountSection: Identifiable, Sendable {
     let matches: [AccountModel]
 
     var agentUsage: Agent2APIUsage? { accounts.first?.agentChannelToday }
-    var agentBalance: AgentQuotaAmount? { AgentDashboardQuota(accounts).available }
+    var agentBalance: AgentQuotaAmount? { AgentDashboardQuota(accounts, channel: true).available }
 
     var availablePoints: Decimal? {
         let values = accounts.compactMap(\.availablePoints)
@@ -111,10 +113,13 @@ public struct SiteAccountGroup: Identifiable, Sendable {
             // Multiple keys for the same gateway represent one pool. Choose
             // one complete snapshot rather than combining children from keys.
             var rows = members
+            var selected = members
             if first.kind.isGateway {
                 let enabled = members.filter(\.isEnabled)
                 let latest = enabled.max { ($0.lastUpdated ?? .distantPast) < ($1.lastUpdated ?? .distantPast) }
                 if let latest, let id = UUID(uuidString: latest.id) {
+                    selected = [latest]
+                    rows = selected
                     let children = dashboardAccounts.filter { $0.parentAccountID == id }
                     if !children.isEmpty { rows = children }
                 }
@@ -124,10 +129,10 @@ public struct SiteAccountGroup: Identifiable, Sendable {
             if let row = rows.first, row.parentAccountID != nil {
                 let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 let buckets = Dictionary(grouping: rows) { SiteAccountSection.descriptor($0)?.key ?? "unknown" }
-                let parentMatch = members.contains {
+                let parentMatch = selected.contains {
                     AccountOrganizationService.matches($0, configurations: configurations, query: term, group: group)
                 }
-                let inGroup = members.contains {
+                let inGroup = selected.contains {
                     AccountOrganizationService.matches($0, configurations: configurations, query: "", group: group)
                 }
                 guard inGroup else { return nil }

@@ -232,8 +232,19 @@ public struct AccountDetailView: View {
 
     private var selectedAgentUsage: Agent2APIUsage? {
         guard account.kind == .agent2api, let id = historyAccountID else { return nil }
+        if let record = selectedAgentRecord { return record.agentUsage(uid: account.externalID) }
+        guard historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate),
+              let snapshot = budgetSnapshot, snapshot.accountID == id,
+              historyCalendar.isDate(snapshot.fetchedAt, inSameDayAs: presentationDate),
+              let report = snapshot.agent2api else { return nil }
+        if let key = account.externalID { return report.todayAccounts?[key] }
+        return report.today
+    }
+
+    private var selectedAgentRecord: DailyUsageRecord? {
+        guard let id = historyAccountID else { return nil }
         return historyRecords?.filter { $0.accountID == id && historyCalendar.isDate($0.day, inSameDayAs: selectedModelDate) }
-            .max { $0.updatedAt < $1.updatedAt }?.agentUsage(uid: account.externalID)
+            .max { $0.updatedAt < $1.updatedAt }
     }
 
     private var agentDetails: some View {
@@ -282,13 +293,8 @@ public struct AccountDetailView: View {
                     Spacer()
                     if let frozen = quota.frozen { Text("冻结 " + frozen.displayText) }
                 }
-                if historyCalendar.isDate(sampled, inSameDayAs: presentationDate),
-                   quota.dailyUsed != nil || quota.dailyBurn != nil {
-                    HStack {
-                        if let used = quota.dailyUsed { Text("今日已用 " + used.displayText) }
-                        Spacer()
-                        if let burn = quota.dailyBurn { Text("今日已记录 " + burn.displayText) }
-                    }
+                if historyCalendar.isDate(sampled, inSameDayAs: presentationDate), let used = quota.dailyUsed {
+                    Text("今日已用 " + used.displayText)
                 }
                 if let expiry = quota.nextPackExpiry, expiry > presentationDate {
                     Text("最近额度包到期 " + expiry.formatted(date: .numeric, time: .shortened))
@@ -296,6 +302,15 @@ public struct AccountDetailView: View {
                 }
             } else {
                 Text(quotaMessage(quota?.state)).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if let burn = quota?.burn, burn.applies(at: presentationDate, calendar: historyCalendar) {
+                HStack {
+                    Text("今日已记录 " + burn.amount.displayText)
+                    Spacer()
+                    Text(burn.firstAt.formatted(date: .omitted, time: .shortened) + "–" +
+                         burn.currentAt.formatted(date: .omitted, time: .shortened))
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -311,7 +326,9 @@ public struct AccountDetailView: View {
     }
 
     private func missingActivity(monthly: Bool) -> AgentMissingActivity {
-        guard let key = account.externalID, let snapshot = budgetSnapshot, let report = snapshot.agent2api,
+        guard let key = account.externalID else { return .unknown }
+        if !monthly, let record = selectedAgentRecord { return record.missingAgentActivity(for: key) }
+        guard let snapshot = budgetSnapshot, let report = snapshot.agent2api,
               report.members.contains(where: { $0.key == key }),
               (monthly ? report.monthAccounts : report.todayAccounts)?[key] == nil else { return .unknown }
         if !monthly && !historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate) { return .unknown }
@@ -586,7 +603,7 @@ public struct AccountDetailView: View {
     }
 
     private var historyCalendar: Calendar {
-        account.kind == .deepseek ? DeepSeekUsageService.historyCalendar : .current
+        BudgetService.calendar(for: account.kind)
     }
 
     private var historyAccountID: UUID? { account.parentAccountID ?? UUID(uuidString: account.id) }

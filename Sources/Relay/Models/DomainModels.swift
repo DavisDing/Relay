@@ -13,6 +13,13 @@ public enum Currency: String, Codable, CaseIterable, Sendable, Hashable {
 }
 
 public enum ProviderKind: String, Codable, CaseIterable, Sendable, Hashable {
+    func reportingCalendar(fallback: Calendar = .current) -> Calendar {
+        guard self == .deepseek || self == .agent2api else { return fallback }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = self == .deepseek ? TimeZone(secondsFromGMT: 8 * 3_600)! : fallback.timeZone
+        return calendar
+    }
+
     case pipio = "Pipio"
     case deepseek = "DeepSeek"
     case workbuddy2api = "workbuddy2api"
@@ -68,6 +75,8 @@ public struct AccountModel: Identifiable, Sendable {
     var agentBalance: AgentQuotaAmount?
     var agentCachedAt: Date?
     var agentDailyBurn: AgentQuotaAmount?
+    var agentBurnCachedAt: Date?
+    var agentBurnPartial = false
     var agentUnlimited = false
     var agentToday: Agent2APIUsage?
     var agentChannelToday: Agent2APIUsage?

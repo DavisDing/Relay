@@ -72,7 +72,6 @@ public struct MainPopoverView: View {
         .preferredColorScheme(RelayVisualStyle.preferredColorScheme(for: appearanceMode))
         .onChange(of: accountSearch) { _, _ in expandMatchingSites() }
         .onChange(of: accountGroup) { _, _ in expandMatchingSites() }
-        .onChange(of: store.snapshots.map(\.fetchedAt)) { _, _ in expandMatchingSites() }
         .sheet(isPresented: $showConsumptionOverview) {
             ConsumptionOverviewView(store: store, onClose: { showConsumptionOverview = false })
         }
@@ -266,7 +265,7 @@ public struct MainPopoverView: View {
                         RelayProviderIcon(kind: site.kind, size: 28)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                            Text(subtitle)
+                            consumptionWithQuota(subtitle, quota: quota)
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.9)
                         }
                         Spacer(minLength: 6)
@@ -327,7 +326,7 @@ public struct MainPopoverView: View {
         let isAgent = kind == .agent2api
         let usage = isAgent ? nil : section.creditUsage
         let warnings = section.accounts.filter { $0.status != .ok }.count
-        let quota = agentQuota(kind, accounts: section.accounts)
+        let quota = agentQuota(kind, accounts: section.accounts, channel: true)
         let consumption = quota?.consumption ?? RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
         let value = quota?.compact ?? amount(section.availablePoints.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
         let full = quota?.full ?? amount(section.availablePoints.map { RelayNumberFormatter.decimal($0) + " 积分" } ?? "—")
@@ -349,7 +348,7 @@ public struct MainPopoverView: View {
                                     .help("\(warnings) 个账户需关注")
                             }
                         }
-                        Text(consumption + " · \(section.accounts.count) 个账户")
+                        consumptionWithQuota(consumption + " · \(section.accounts.count) 个账户", quota: quota)
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 2)
@@ -368,9 +367,21 @@ public struct MainPopoverView: View {
         }
     }
 
-    private func agentQuota(_ kind: ProviderKind, accounts: [AccountModel]) -> AgentQuotaPresentation? {
+    private func agentQuota(_ kind: ProviderKind, accounts: [AccountModel], channel: Bool = false) -> AgentQuotaPresentation? {
         guard kind == .agent2api else { return nil }
-        return AgentQuotaPresentation(AgentDashboardQuota(accounts), hidden: homeAmountsHidden)
+        return AgentQuotaPresentation(AgentDashboardQuota(accounts, channel: channel), hidden: homeAmountsHidden)
+    }
+
+    @ViewBuilder
+    private func consumptionWithQuota(_ text: String, quota: AgentQuotaPresentation?) -> some View {
+        if let quota, quota.burnCached {
+            HStack(spacing: 3) {
+                Image(systemName: "clock").accessibilityHidden(true)
+                Text(text)
+            }.help(quota.consumptionHelp)
+        } else {
+            Text(text)
+        }
     }
 
     @ViewBuilder
@@ -459,7 +470,7 @@ public struct MainPopoverView: View {
                                     .help(message).accessibilityLabel(message)
                             }
                         }
-                        Text(consumption)
+                        consumptionWithQuota(consumption, quota: quota)
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)

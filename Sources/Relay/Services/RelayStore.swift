@@ -742,6 +742,11 @@ public final class RelayStore: ObservableObject {
     public func accountDetailState(for accountID: String) -> AccountDetailState {
         let data = accountDetail(for: accountID)
         if let message = repositoryErrorMessage { return .unavailable(data, message: message) }
+        if data == nil, let parent = accounts.first(where: { $0.kind == .agent2api && accountID.hasPrefix($0.id + ":") }),
+           let id = UUID(uuidString: parent.id), Agent2APIMember.validKey(String(accountID.dropFirst(parent.id.count + 1))),
+           detailSnapshots.first(where: { $0.accountID == id })?.agent2api?.directoryUnavailable == true {
+            return .unavailable(nil, message: "账号列表暂不可用，刷新后重试。")
+        }
         return data.map(AccountDetailState.available) ?? .removed
     }
 
@@ -831,18 +836,25 @@ public final class RelayStore: ObservableObject {
         if member.needsRelogin == true { model.status = .error("需要重新登录") }
         else if member.enabled == false { model.status = .warning("已停用") }
         else if member.available == false { model.status = .warning("账号不可用") }
+        let calendar = BudgetService.calendar(for: .agent2api, fallback: self.calendar)
         if parent.isEnabled, snapshot.isCurrent(at: presentationDate, maximumAge: maximumSnapshotAge),
            calendar.isDate(snapshot.fetchedAt, inSameDayAs: presentationDate) {
             model.agentToday = snapshot.agent2api?.todayAccounts?[member.key]
             model.agentChannelToday = snapshot.agent2api?.todayProviders?[member.provider]
             // The gateway polls wallets independently, often much less frequently
             // than Relay polls the gateway. Label older readings separately.
+            if let burn = member.quota?.burn, burn.applies(at: presentationDate, calendar: calendar) {
+                model.agentDailyBurn = burn.amount
+                model.agentBurnPartial = burn.partial(calendar: calendar)
+                if presentationDate.timeIntervalSince(burn.currentAt) > maximumSnapshotAge {
+                    model.agentBurnCachedAt = burn.currentAt
+                }
+            }
             if let quota = member.quota, quota.state == .measured, let sampled = quota.sampledAt,
                calendar.isDate(sampled, inSameDayAs: presentationDate),
                sampled <= presentationDate.addingTimeInterval(60) {
                 model.agentBalance = quota.available
                 model.agentUnlimited = quota.unlimited
-                model.agentDailyBurn = quota.dailyBurn
                 if presentationDate.timeIntervalSince(sampled) > maximumSnapshotAge {
                     model.agentCachedAt = sampled
                 }
@@ -888,7 +900,16 @@ public final class RelayStore: ObservableObject {
             }
             if let report = snapshot.agent2api {
                 if report.directoryUnavailable { return "\(gateway.name)：账号列表不可用，仅显示报表中的账号" }
-                return report.members.isEmpty ? "\(gateway.name)：暂无内部账号" : nil
+                if report.members.isEmpty { return "\(gateway.name)：暂无内部账号" }
+                let states = Set(report.members.compactMap { $0.quota?.state })
+                let issues = [
+                    states.contains(.denied) ? "额度权限不足" : nil,
+                    states.contains(.unavailable) ? "额度读取异常" : nil,
+                    states.contains(.failed) ? "额度查询失败" : nil,
+                    states.contains(.stale) ? "额度已失效" : nil,
+                    states.contains(.missing) ? "缺少额度快照" : nil
+                ].compactMap { $0 }
+                return issues.isEmpty ? nil : gateway.name + "：" + issues.joined(separator: " · ")
             }
             return snapshot.subAccounts?.isEmpty == true ? "\(gateway.name)：暂无内部账号" : nil
         }
@@ -946,7 +967,8 @@ public final class RelayStore: ObservableObject {
 
     /// Agent2API reports cover the whole gateway, regardless of which key read them.
     func agentUsage(for ids: Set<UUID>) -> Agent2APIUsage? {
-        snapshots.filter {
+        let calendar = BudgetService.calendar(for: .agent2api, fallback: self.calendar)
+        return snapshots.filter {
             ids.contains($0.accountID) && $0.agent2api != nil &&
             $0.isCurrent(at: presentationDate, maximumAge: maximumSnapshotAge) &&
             calendar.isDate($0.fetchedAt, inSameDayAs: presentationDate)

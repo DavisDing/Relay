@@ -9,7 +9,7 @@ private actor AgentFixture: HTTPClient {
     enum Mode {
         case normal, empty, wrongDate, wrongOrigin, duplicate, invalid, status(Int), wrongPanel
         case deniedList, duplicateMember, missingAccounts, bareArray
-        case quotaStatus(Int), badQuota, staleQuota, incompleteToday
+        case quotaStatus(Int), badQuota, staleQuota, incompleteToday, embeddedID
     }
     private var mode = Mode.normal
     private(set) var requests: [URLRequest] = []
@@ -39,10 +39,10 @@ private actor AgentFixture: HTTPClient {
             return response(#"""
             {"success":true,"data":{
             "currentAccountId":"private-A","currentAccountIds":{"qoder":"private-A"},
-            "providers":[{"id":"qoder","label":"Qoder","count":2},{"id":"trae","label":"Trae","count":1}],
+            "providers":[{"id":"qoder","label":"Qoder private-C","count":2},{"id":"trae","label":"Trae","count":1}],
             "hiddenAccounts":{"total":0},"accounts":[
             {"id":"private-A","displayName":"Alpha","provider":"qoder","enabled":true,"email":"private-mail","editionLabel":"Pro"},
-            {"id":"private-B","displayName":"Beta","provider":"qoder","needsRelogin":true},
+            {"id":"private-B","displayName":"Beta private-A","nickname":"Beta","provider":"qoder","editionLabel":"private-C Plus","needsRelogin":true},
             {"id":"private-C","displayName":"Idle","provider":"trae","enabled":false}]}}
             """#)
         }
@@ -69,7 +69,7 @@ private actor AgentFixture: HTTPClient {
              {"key":"used-today","used":"7","unit":"次","daily":true,"snapshot":true},
              {"remain":0,"expireAt":\(ms + 20000)},{"remain":42,"expireAt":\(ms + 86400000)}]}},
             {"id":"private-other","usage":{"available":888},"at":\(ms)}],
-            "dailyBurn":{"private-A":{"status":"normal","unit":"魔粒","used":"3.5","firstAt":\(ms),"currentAt":\(ms)},
+            "dailyBurn":{"private-A":{"status":"normal","unit":"魔粒","used":"3.5","firstAt":\(ms),"currentAt":\(ms),"resets":1},
                          "private-B":{"status":"sampling","unit":"魔粒","used":0,"firstAt":\(ms),"currentAt":\(ms)}}}}
             """)
         }
@@ -92,7 +92,7 @@ private actor AgentFixture: HTTPClient {
         let start = query["startDate"] ?? (range == "today" ? end : String(end.prefix(8)) + "01")
         var origin = "gateway"
         var date = end
-        let metrics = #""requests":3,"tokens":400,"success":2,"costUsd":1.25,"unpricedRequests":1,"cacheRate":0.25"#
+        let metrics = #""requests":3,"tokens":400,"success":2,"costUsd":1.25,"unpricedRequests":1,"cacheRate":1.25"#
         var rows = """
         {"date":"\(end)",\(metrics),"models":[
         {"model":"a","tokens":400,"requests":2,"costUsd":1.25,"unpricedRequests":0},
@@ -100,6 +100,7 @@ private actor AgentFixture: HTTPClient {
         """
         switch mode {
         case .wrongDate: date = "1999-12-31"
+        case .embeddedID: rows = rows.replacingOccurrences(of: "\"model\":\"a\"", with: "\"model\":\"a private-A\"")
         case .wrongOrigin: origin = "all"
         case .duplicate: rows += "," + rows
         case .invalid: rows = rows.replacingOccurrences(of: "400", with: "-1")
@@ -132,7 +133,14 @@ enum Agent2APIContractChecks {
     private static func checkQuotaShapes() throws {
         let payload = #"""
         {"results":[
-          {"id":"points","at":1800000000000,"usage":{"totalLeft":"15","available":39}},
+          {"id":"points","at":1800000000000,"usage":{"unit":"  ","totalLeft":"15","available":39,
+            "credits":[{"snapshot":true,"key":"available","balance":9,"unit":"魔粒"}]}},
+          {"id":"explicitNull","at":1800000000000,"usage":{"totalLeft":null,"available":39}},
+          {"id":"availableNull","at":1800000000000,"usage":{"available":null,"quotaSources":[{"id":"account","remaining":39}]}},
+          {"id":"duplicate","at":1800000000000,"usage":{"available":1}},
+          {"id":"duplicate","at":"bad","usage":{"available":2}},
+          {"id":"mixed","at":1800000000000,"usage":{"windows":[false,{"balance":9,"unit":" credits "}]}},
+          {"id":"burnOnly","at":1800000000000,"stale":true,"usage":{"available":100}},
           {"id":"account","at":1800000000000,"usage":{"quotaSources":[
               {"id":"account","localOnly":true,"remaining":75},
               {"id":"account","remaining":11,"unit":"credits"}]}},
@@ -142,7 +150,10 @@ enum Agent2APIContractChecks {
           {"id":"unlimited","at":1800000000000,"usage":{"unlimited":true,"available":0}},
           {"id":"broken","at":1800000000000,"usage":{"available":"12abc"}},
           {"id":"malformed","at":1800000000000,"usage":{"windows":false}}
-        ]}
+        ],"dailyBurn":{
+          "burnOnly":{"status":"normal","unit":"credits","used":5,"firstAt":1800000000000,"currentAt":1800000000000,"resets":1},
+          "points":{"status":"normal","unit":"credits","used":5,"firstAt":1799913600000,"currentAt":1800000000000,"resets":0}
+        }}
         """#
         let snapshot = try JSONDecoder().decode(AgentQuotaSnapshot.self, from: Data(payload.utf8))
         func read(_ id: String) -> Agent2APIQuota {
@@ -150,9 +161,15 @@ enum Agent2APIContractChecks {
         }
         try check(read("points").available == AgentQuotaAmount(value: 15, unit: "积分") &&
                   read("account").available == AgentQuotaAmount(value: 11, unit: "积分") &&
-                  read("wallet").available == AgentQuotaAmount(value: 9, unit: "魔粒"), "Quota source precedence")
+                  read("wallet").available == nil, "Quota source precedence")
+        try check(read("mixed").available == AgentQuotaAmount(value: 9, unit: "积分")
+                  && read("duplicate").state == .unavailable, "Mixed arrays and malformed duplicate rows")
+        let burnOnly = read("burnOnly")
+        try check(burnOnly.state == .stale && burnOnly.available == nil && burnOnly.burn?.amount.value == 5
+                  && burnOnly.burn?.resets == 1 && burnOnly.valid && read("points").burn == nil,
+                  "Consumption uses its own sample dates even if the balance is stale")
         try check(read("unlimited").unlimited && read("unlimited").available == nil, "Unlimited is not zero")
-        for id in ["cycle", "percent", "broken", "malformed"] {
+        for id in ["cycle", "percent", "broken", "malformed", "explicitNull", "availableNull", "duplicate"] {
             try check(read(id).available == nil, "Ambiguous or invalid scalar balance")
         }
     }
@@ -191,11 +208,11 @@ enum Agent2APIContractChecks {
         guard let snapshot = data.snapshots.first, let report = snapshot.agent2api else { throw AgentCheckError("Missing report") }
         try check(snapshot.todaySpend == nil && snapshot.balance == nil && snapshot.monthSpend == nil &&
                   report.today.estimatedUSD == nil && report.today.tokens == 400 && report.month.success == 2 &&
-                  report.today.cacheRate == Decimal(string: "0.25"), "Partial pricing or monthly totals")
+                  report.today.cacheRate == Decimal(string: "1.25") && RelayNumberFormatter.percent(report.today.cacheRate!) == "125.00%", "Partial pricing or monthly totals")
         try check(snapshot.modelUsages?.first?.spend?.amount == Decimal(string: "1.25") &&
                   snapshot.modelUsages?.last?.spend == nil && snapshot.modelUsages?.last?.tokenCount == 0,
                   "Model prices, zero tokens and unknown estimates")
-        try check(data.dailyUsage.count == 2 && data.dailyUsage.allSatisfy { $0.spend == nil && $0.agent2api?.requests == 3 },
+        try check(data.dailyUsage.count == 2 && data.dailyUsage.allSatisfy { $0.spend == nil && $0.agent2api?.requests == 3 && $0.agent2api?.cacheRate == Decimal(string: "1.25") },
                   "Seed and skip synthetic history")
         let backup = try DataTransferService.exportBackup(data)
         let restored = try DataTransferService.decodeBackup(backup)
@@ -225,12 +242,12 @@ enum Agent2APIContractChecks {
         }
         try check(quota.available == AgentQuotaAmount(value: 123.5, unit: "魔粒") && quota.frozen?.value == 12
                   && quota.dailyUsed == AgentQuotaAmount(value: 7, unit: "次")
-                  && quota.dailyBurn == AgentQuotaAmount(value: 3.5, unit: "魔粒"),
+                  && quota.burn?.amount == AgentQuotaAmount(value: 3.5, unit: "魔粒"),
                   "Wallet, frozen balance, daily count and daily burn are independent")
         try check(quota.plan == "Plus" && alpha.agentMember?.edition == "Pro"
                   && quota.nextPackExpiry == sampled.addingTimeInterval(86400)
-                  && beta.agentMember?.quota?.available?.value == 0 && beta.agentMember?.quota?.dailyBurn == nil
-                  && beta.agentMember?.quota?.plan == nil, "Plan, expiry, redaction and real zero")
+                  && beta.agentMember?.quota?.available?.value == 0 && beta.agentMember?.quota?.burn == nil
+                  && beta.agentMember?.quota?.plan == nil && beta.agentMember?.edition == nil, "Plan, expiry, redaction and real zero")
         try check(idle.agentMember?.quota?.state == .missing && report.todayAccounts?[idleID] == nil
                   && report.missingActivity(monthly: false) == .idle, "Missing balance is independent of idle status")
         let partialTraffic = Agent2APIUsage(requests: 6, tokens: 400, success: 2, cacheRate: nil,
@@ -240,7 +257,7 @@ enum Agent2APIContractChecks {
                   "Unassigned failed requests do not hide a reconciled token count")
         let detail = store.accountDetail(for: alpha.id)
         try check(detail?.spendPoints.map(\.amount) == [200, 100] && detail?.modelUsages.isEmpty == true
-                  && !alpha.showsModelUsage && store.accountDetail(for: idle.id)?.spendPoints.isEmpty == true,
+                  && !alpha.showsModelUsage && store.accountDetail(for: idle.id)?.spendPoints.map(\.amount) == [0, 0],
                   "Child history never falls back to gateway or multi-day aggregates")
         let site = SiteAccountGroup.groups(parents: store.accounts, dashboardAccounts: children,
             configurations: store.accountConfigurations, query: "Alpha").first
@@ -250,13 +267,21 @@ enum Agent2APIContractChecks {
                   "Search preserves full channel and site totals")
         try check(section?.agentBalance == quota.available, "Channel balance includes all accounts")
         let home = AgentQuotaPresentation(AgentDashboardQuota([alpha]), hidden: false)
-        try check(home.compact == "123.50 魔粒" && home.consumption == "今日消耗 3.50 魔粒",
+        try check(home.compact == "123.50 魔粒" && home.consumption == "今日已记录 3.50 魔粒",
                   "The home row displays wallet units, not tokens, requests or daily counts")
+        var freshBurn = alpha
+        freshBurn.agentCachedAt = sampled.addingTimeInterval(-900)
+        freshBurn.agentBurnPartial = false
+        freshBurn.agentBurnCachedAt = nil
+        let freshBurnHome = AgentQuotaPresentation(AgentDashboardQuota([freshBurn]), hidden: false)
+        try check(freshBurnHome.cached && !freshBurnHome.burnCached && freshBurnHome.consumption == "今日消耗 3.50 魔粒",
+                  "A cached balance does not mark current consumption as cached")
         let channel = AgentQuotaPresentation(AgentDashboardQuota(section?.accounts ?? []), hidden: false)
         try check(channel.compact == "123.50 魔粒" && channel.consumption == "今日已记录 3.50 魔粒",
                   "Partial consumption keeps the measured reading")
         var older = alpha
         older.agentCachedAt = sampled.addingTimeInterval(-900)
+        older.agentBurnCachedAt = sampled.addingTimeInterval(-600)
         older.agentBalance = AgentQuotaAmount(value: 16000, unit: "积分")
         older.agentDailyBurn = AgentQuotaAmount(value: 0, unit: "积分")
         var peer = idle
@@ -265,10 +290,18 @@ enum Agent2APIContractChecks {
         let total = AgentDashboardQuota([older, peer])
         let visible = AgentQuotaPresentation(total, hidden: false)
         try check(visible.compact == "18.50K 积分" && visible.cached && visible.full.contains("缓存采样")
+                  && visible.burnCached && visible.consumptionHelp.contains("缓存采样")
                   && visible.consumption == "今日已记录 0.00 积分", "Same-unit site total and measured zero with cached samples")
         let hidden = AgentQuotaPresentation(total, hidden: true)
         try check(hidden.compact == "••••" && hidden.full == "••••" && !hidden.cached
+                  && !hidden.burnCached && hidden.consumptionHelp == hidden.consumption
                   && hidden.consumption == "今日消耗 ••••", "Mask quota and consumption including help text")
+        var unknown = peer
+        unknown.agentMember = Agent2APIMember(key: idleID, name: "Unknown", provider: "unknown", providerLabel: "未知渠道",
+            enabled: true, available: true, needsRelogin: false)
+        try check(AgentDashboardQuota([older, unknown]).available?.value == 18500
+                  && AgentDashboardQuota([older, unknown], channel: true).available == nil,
+                  "Unknown channel identity does not hide the complete site balance")
         var other = beta
         other.agentBalance = AgentQuotaAmount(value: 1, unit: "次")
         try check(SiteAccountSection(id: "test", title: "", accounts: [alpha, other], matches: [alpha]).agentBalance == nil,
@@ -350,15 +383,27 @@ enum Agent2APIContractChecks {
         await client.set(.incompleteToday)
         let incomplete = await coordinator.refreshAll().first?.snapshot?.agent2api
         try check(incomplete?.missingActivity(monthly: false) == .unknown, "Missing breakdown cannot imply zero traffic")
+        await client.set(.embeddedID)
+        let redacted = await coordinator.refreshAll().first?.snapshot
+        try check(redacted?.modelUsages == nil && redacted?.agent2api?.today.tokens == 400,
+                  "Embedded account IDs in model names do not enter storage or discard totals")
         await client.set(.deniedList)
         let restricted = await coordinator.refreshAll().first?.snapshot?.agent2api
         try check(restricted?.directoryUnavailable == true && restricted?.members.count == 2 &&
-                  restricted?.members.first?.key == uid, "Restricted directory retains measured accounts and stable IDs")
+                  restricted?.members.first?.key == uid && restricted?.missingActivity(monthly: false) == .idle,
+                  "Restricted directory retains measured accounts and independent activity")
+        store.updateTemporalPresentation(at: Date())
+        try check(store.accountDetailState(for: idle.id).errorMessage != nil,
+                  "Restricted directory cannot confirm account removal")
         await client.set(.empty)
         let zero = await coordinator.refreshAll().first?.snapshot
         try check(zero?.agent2api?.today.estimatedUSD == 0 && zero?.modelUsages == [] &&
                   zero?.agent2api?.members.isEmpty == true && zero?.agent2api?.directoryUnavailable == false,
                   "Explicit zero with a confirmed empty account list")
+        store.updateTemporalPresentation(at: Date())
+        if case .removed = store.accountDetailState(for: idle.id) {} else {
+            throw AgentCheckError("Confirmed removal should close the account detail")
+        }
         await client.set(.status(429))
         let limited = await coordinator.refreshAll()
         try check(limited.first?.error == .rateLimited(retryAfter: 42), "Retry-After")

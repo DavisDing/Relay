@@ -157,6 +157,11 @@ extension RelaySyncData {
         for snapshot in snapshots {
             if agents.contains(snapshot.accountID) {
                 guard let report = snapshot.agent2api, report.valid,
+                      report.members.allSatisfy({ member in
+                          let limit = snapshot.fetchedAt.addingTimeInterval(60)
+                          return (member.quota?.sampledAt.map { $0 <= limit } ?? true)
+                              && (member.quota?.burn.map { $0.currentAt <= limit } ?? true)
+                      }),
                       snapshot.requestCount == report.today.requests, snapshot.balance == nil,
                       snapshot.todaySpend == nil, snapshot.monthSpend == nil, snapshot.creditMetrics == nil,
                       snapshot.subAccounts == nil, snapshot.rate.nativeCurrency == .usd,

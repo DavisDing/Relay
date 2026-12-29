@@ -219,7 +219,7 @@ public final class RefreshCoordinator {
             calendar: calendar
         )
         try Task.checkCancellation()
-        let historyCalendar = account.providerKind == .deepseek ? DeepSeekUsageService.historyCalendar : calendar
+        let historyCalendar = BudgetService.calendar(for: account.providerKind, fallback: calendar)
         var snapshot = fetched
         var dailyRecord = fetched.todayRecord(for: account.providerKind, calendar: historyCalendar)
         var historyDays: Int?
@@ -346,7 +346,7 @@ public final class RefreshCoordinator {
                 publishHistory(account.id, state); return
             }
             let adapter = try adapters.adapter(for: account.providerKind)
-            let historyCalendar = account.providerKind == .deepseek ? DeepSeekUsageService.historyCalendar : calendar
+            let historyCalendar = BudgetService.calendar(for: account.providerKind, fallback: calendar)
             let today = historyCalendar.startOfDay(for: clock.now())
             let oldest = historyCalendar.date(byAdding: .day, value: -(days - 1), to: today)!
             let persistedRate = try repository.snapshot(accountID: account.id)?.rate

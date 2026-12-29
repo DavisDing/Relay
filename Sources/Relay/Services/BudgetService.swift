@@ -76,10 +76,7 @@ public struct BudgetAlertEvent: Sendable, Equatable {
 
 public enum BudgetService {
     public static func calendar(for provider: ProviderKind, fallback: Calendar = .current) -> Calendar {
-        guard provider == .deepseek else { return fallback }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3_600)!
-        return calendar
+        provider.reportingCalendar(fallback: fallback)
     }
 
     public static func monthKey(at date: Date, calendar: Calendar) -> String {

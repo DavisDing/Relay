@@ -24,6 +24,7 @@ public struct Agent2APIAdapter: ProviderAdapter {
 
     public func fetchSnapshot(for account: AccountConfiguration, credential: ProviderCredential, rate: AccountRate,
                               now: Date, calendar: Calendar) async throws -> ProviderSnapshot {
+        let calendar = kind.reportingCalendar(fallback: calendar)
         guard let first = calendar.dateInterval(of: .month, for: now)?.start else { throw ProviderError.incompatibleResponse }
         let today = calendar.startOfDay(for: now)
         let daily = try await summary(account, credential, range: "today", first: today, last: today, calendar: calendar)
@@ -32,7 +33,6 @@ public struct Agent2APIAdapter: ProviderAdapter {
         let day = try row.metrics.usage()
         let month = try report.data.overview.usage()
         guard month.requests >= day.requests, month.tokens >= day.tokens else { throw ProviderError.incompatibleResponse }
-        let models = try row.models(credential: credential)
         let directory: Directory?
         do {
             let result: Directory = try await get(account, credential: credential, endpoint: .accounts)
@@ -61,6 +61,9 @@ public struct Agent2APIAdapter: ProviderAdapter {
             daily: daily.data, monthly: report.data, directory: directory) { id, safe in
                 quotas?.quota(for: id, now: now, calendar: calendar, safe: safe) ?? Agent2APIQuota(state: fallback)
             }
+        let ids = (directory?.accounts ?? []).map(\.id) + (daily.data.accounts ?? []).map(\.id)
+            + (report.data.accounts ?? []).map(\.id)
+        let models = try row.models(credential: credential, ids: AccountIDs(ids))
         var capabilities: ProviderCapabilities = [.todayUsage, .monthlyUsage, .requestCount]
         if models != nil { capabilities.insert(.modelUsage) }
         return ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
@@ -70,11 +73,13 @@ public struct Agent2APIAdapter: ProviderAdapter {
 
     public func fetchDailyUsage(for account: AccountConfiguration, credential: ProviderCredential, rate: AccountRate,
                                 endingAt: Date, days: Int, calendar: Calendar) async throws -> [DailyUsageRecord] {
+        let calendar = kind.reportingCalendar(fallback: calendar)
         let today = calendar.startOfDay(for: endingAt)
         guard (2...30).contains(days),
               let first = calendar.date(byAdding: .day, value: 1 - days, to: today),
               let last = calendar.date(byAdding: .day, value: -1, to: today) else { return [] }
         let report = try await summary(account, credential, range: "custom", first: first, last: last, calendar: calendar)
+        let batchIDs = (report.data.accounts ?? []).map(\.id)
         var records: [DailyUsageRecord] = []
         for (date, row) in report.days.sorted(by: { $0.key < $1.key }) {
             let usage = try row.metrics.usage()
@@ -91,7 +96,8 @@ public struct Agent2APIAdapter: ProviderAdapter {
             }
             let table = try accountTable(accounts, parent: account.id)
             records.append(DailyUsageRecord(accountID: account.id, day: date, spend: nil,
-                modelUsages: try row.models(credential: credential), agent2api: usage, agentAccounts: table))
+                modelUsages: try row.models(credential: credential, ids: AccountIDs(batchIDs + (accounts ?? []).map(\.id))),
+                agent2api: usage, agentAccounts: table))
         }
         return records
     }
@@ -213,13 +219,27 @@ public struct Agent2APIAdapter: ProviderAdapter {
         return table
     }
 
+    private struct AccountIDs {
+        let values: Set<String>
+
+        init(_ ids: [String]) {
+            values = Set(ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        }
+
+        func disclosed(in value: String) -> Bool {
+            values.contains { value.contains($0) }
+        }
+    }
+
     private func makeReport(_ parent: UUID, _ credential: ProviderCredential, day: Agent2APIUsage,
                             month: Agent2APIUsage, daily: Summary, monthly: Summary,
                             directory: Directory?, quota: (String, (String?) -> String?) -> Agent2APIQuota) throws -> Agent2APIReport {
         let secret = credential.secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let protected = AccountIDs((directory?.accounts ?? []).map(\.id)
+            + (daily.accounts ?? []).map(\.id) + (monthly.accounts ?? []).map(\.id))
         func safe(_ value: String?) -> String? {
             guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !text.isEmpty, text.count <= 256, !text.contains(secret),
+                  !text.isEmpty, text.count <= 256, !text.contains(secret), !protected.disclosed(in: text),
                   text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
             return text
         }
@@ -268,7 +288,7 @@ public struct Agent2APIAdapter: ProviderAdapter {
             let title = labels[provider] ?? (provider == row?.provider ? safe(row?.providerLabel) : nil)
                 ?? (provider == "unknown" ? "未知渠道" : provider)
             let name = [entry?.displayName, entry?.nickname, entry?.name, row?.label]
-                .compactMap { safe($0) }.first { $0 != id } ?? "账号 " + String(key.prefix(6))
+                .compactMap { safe($0) }.first ?? "账号 " + String(key.prefix(6))
             return Agent2APIMember(key: key, name: name, provider: provider, providerLabel: title,
                 enabled: entry?.enabled, available: entry?.available, needsRelogin: entry?.needsRelogin,
                 edition: safe(entry?.editionLabel) ?? safe(entry?.edition),
@@ -319,9 +339,10 @@ public struct Agent2APIAdapter: ProviderAdapter {
             metrics = try Metrics(from: decoder)
         }
 
-        func models(credential: ProviderCredential) throws -> [ModelUsageSummary]? {
+        func models(credential: ProviderCredential, ids: AccountIDs) throws -> [ModelUsageSummary]? {
             guard let rows, !rows.isEmpty || metrics.requests == 0 else { return nil }
             let key = credential.secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rows.contains(where: { ids.disclosed(in: $0.name) }) else { return nil }
             let models = try rows.map { row in
                 let usage = try row.metrics.usage()
                 let name = row.name.isEmpty ? "未知模型" : row.name
