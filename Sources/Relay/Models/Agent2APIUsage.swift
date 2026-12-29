@@ -32,6 +32,34 @@ public struct Agent2APIUsage: Codable, Sendable, Equatable {
     }
 }
 
+/// For omitted rows only. A request can fail before routing to an account.
+/// A reconciled token total is still meaningful when request counts differ.
+enum AgentMissingActivity: Equatable, Sendable {
+    case unknown
+    case idle
+    case zeroTokens(unmatchedRequests: Int64)
+
+    init(total: Agent2APIUsage, rows: [String: Agent2APIUsage]?) {
+        guard let rows else {
+            self = total.tokens == 0 && total.requests == 0 ? .idle : .unknown
+            return
+        }
+        var tokens = total.tokens
+        var requests = total.requests
+        for row in rows.values {
+            guard row.tokens >= 0, row.requests >= 0, row.tokens <= tokens, row.requests <= requests else {
+                self = .unknown
+                return
+            }
+            tokens -= row.tokens
+            requests -= row.requests
+        }
+        if tokens != 0 { self = .unknown }
+        else if requests == 0 { self = .idle }
+        else { self = .zeroTokens(unmatchedRequests: requests) }
+    }
+}
+
 public struct Agent2APIReport: Codable, Sendable, Equatable {
     let today: Agent2APIUsage
     let month: Agent2APIUsage
@@ -41,16 +69,9 @@ public struct Agent2APIReport: Codable, Sendable, Equatable {
     var todayProviders: [String: Agent2APIUsage]?
     var directoryUnavailable = false
 
-    // Agent2API omits inactive accounts. Only a reconciled breakdown can
-    // distinguish a missing row from an account with no gateway traffic.
-    func confirmsIdle(_ key: String, monthly: Bool) -> Bool {
-        let total = monthly ? month : today
-        let rows = monthly ? monthAccounts : todayAccounts
-        guard !directoryUnavailable, members.contains(where: { $0.key == key }),
-              rows?[key] == nil else { return false }
-        guard let rows else { return total.requests == 0 && total.tokens == 0 }
-        return rows.values.reduce(Decimal.zero) { $0 + Decimal($1.requests) } == Decimal(total.requests)
-            && rows.values.reduce(Decimal.zero) { $0 + Decimal($1.tokens) } == Decimal(total.tokens)
+    func missingActivity(monthly: Bool) -> AgentMissingActivity {
+        guard !directoryUnavailable else { return .unknown }
+        return AgentMissingActivity(total: monthly ? month : today, rows: monthly ? monthAccounts : todayAccounts)
     }
 
     var valid: Bool {

@@ -260,10 +260,10 @@ public struct AccountDetailView: View {
 
     private func agentQuota(_ member: Agent2APIMember) -> some View {
         let quota = member.quota
-        let plan = quota?.plan ?? member.edition
+        let plan = [quota?.plan, member.edition].compactMap { $0 }.first { $0.lowercased() != "none" }
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("可用额度").foregroundStyle(.secondary)
+                Text(quota?.available?.unit == "积分" ? "可用积分" : "可用额度").foregroundStyle(.secondary)
                 if let plan { Text(plan).help(plan) }
                 Spacer()
                 if let sampled = quota?.sampledAt {
@@ -310,12 +310,14 @@ public struct AccountDetailView: View {
         }
     }
 
-    private func agentIdle(monthly: Bool) -> Bool {
-        guard let key = account.externalID, let snapshot = budgetSnapshot else { return false }
-        if !monthly && !historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate) { return false }
+    private func missingActivity(monthly: Bool) -> AgentMissingActivity {
+        guard let key = account.externalID, let snapshot = budgetSnapshot, let report = snapshot.agent2api,
+              report.members.contains(where: { $0.key == key }),
+              (monthly ? report.monthAccounts : report.todayAccounts)?[key] == nil else { return .unknown }
+        if !monthly && !historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate) { return .unknown }
         guard historyCalendar.isDate(snapshot.fetchedAt, equalTo: presentationDate,
-                                     toGranularity: monthly ? .month : .day) else { return false }
-        return snapshot.agent2api?.confirmsIdle(key, monthly: monthly) == true
+                                     toGranularity: monthly ? .month : .day) else { return .unknown }
+        return report.missingActivity(monthly: monthly)
     }
 
     private func agentMetrics(_ label: String, usage: Agent2APIUsage?, monthly: Bool = false) -> some View {
@@ -334,12 +336,19 @@ public struct AccountDetailView: View {
                 } else {
                     Text("估算 " + (usage.estimatedUSD.map { RelayNumberFormatter.money($0, currency: .usd) } ?? "—"))
                 }
-            } else if agentIdle(monthly: monthly) {
-                Text("0").font(.title2.weight(.semibold))
-                Text("暂无网关请求").foregroundStyle(.secondary)
             } else {
-                Text("—").font(.title2.weight(.semibold))
-                Text("暂无统计数据").foregroundStyle(.secondary)
+                switch missingActivity(monthly: monthly) {
+                case .idle:
+                    Text("0").font(.title2.weight(.semibold))
+                    Text("暂无网关请求").foregroundStyle(.secondary)
+                case .zeroTokens(let count):
+                    Text("0").font(.title2.weight(.semibold))
+                    Text("请求 未知")
+                    Text("网关有 \(count.formatted()) 次未匹配账号").foregroundStyle(.secondary).lineLimit(2)
+                case .unknown:
+                    Text("—").font(.title2.weight(.semibold))
+                    Text("暂无统计数据").foregroundStyle(.secondary)
+                }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

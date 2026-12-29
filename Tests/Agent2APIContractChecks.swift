@@ -231,8 +231,13 @@ enum Agent2APIContractChecks {
                   && quota.nextPackExpiry == sampled.addingTimeInterval(86400)
                   && beta.agentMember?.quota?.available?.value == 0 && beta.agentMember?.quota?.dailyBurn == nil
                   && beta.agentMember?.quota?.plan == nil, "Plan, expiry, redaction and real zero")
-        try check(idle.agentMember?.quota?.state == .missing && report.confirmsIdle(idleID, monthly: false)
-                  && !report.confirmsIdle(uid, monthly: false), "Missing balance is independent of idle status")
+        try check(idle.agentMember?.quota?.state == .missing && report.todayAccounts?[idleID] == nil
+                  && report.missingActivity(monthly: false) == .idle, "Missing balance is independent of idle status")
+        let partialTraffic = Agent2APIUsage(requests: 6, tokens: 400, success: 2, cacheRate: nil,
+                                           unpricedRequests: nil, estimatedUSD: nil)
+        try check(AgentMissingActivity(total: partialTraffic, rows: report.todayAccounts) == .zeroTokens(unmatchedRequests: 3)
+                  && AgentMissingActivity(total: partialTraffic, rows: nil) == .unknown,
+                  "Unassigned failed requests do not hide a reconciled token count")
         let detail = store.accountDetail(for: alpha.id)
         try check(detail?.spendPoints.map(\.amount) == [200, 100] && detail?.modelUsages.isEmpty == true
                   && !alpha.showsModelUsage && store.accountDetail(for: idle.id)?.spendPoints.isEmpty == true,
@@ -244,6 +249,26 @@ enum Agent2APIContractChecks {
                   && section?.accounts.count == 2 && section?.agentUsage?.tokens == 400 && site?.warningCount == 2,
                   "Search preserves full channel and site totals")
         try check(section?.agentBalance == quota.available, "Channel balance includes all accounts")
+        let home = AgentQuotaPresentation(AgentDashboardQuota([alpha]), hidden: false)
+        try check(home.compact == "123.50 魔粒" && home.consumption == "今日消耗 3.50 魔粒",
+                  "The home row displays wallet units, not tokens, requests or daily counts")
+        let channel = AgentQuotaPresentation(AgentDashboardQuota(section?.accounts ?? []), hidden: false)
+        try check(channel.compact == "123.50 魔粒" && channel.consumption == "今日已记录 3.50 魔粒",
+                  "Partial consumption keeps the measured reading")
+        var older = alpha
+        older.agentCachedAt = sampled.addingTimeInterval(-900)
+        older.agentBalance = AgentQuotaAmount(value: 16000, unit: "积分")
+        older.agentDailyBurn = AgentQuotaAmount(value: 0, unit: "积分")
+        var peer = idle
+        peer.agentBalance = AgentQuotaAmount(value: 2500, unit: "积分")
+        peer.agentDailyBurn = AgentQuotaAmount(value: 0, unit: "积分")
+        let total = AgentDashboardQuota([older, peer])
+        let visible = AgentQuotaPresentation(total, hidden: false)
+        try check(visible.compact == "18.50K 积分" && visible.cached && visible.full.contains("缓存采样")
+                  && visible.consumption == "今日已记录 0.00 积分", "Same-unit site total and measured zero with cached samples")
+        let hidden = AgentQuotaPresentation(total, hidden: true)
+        try check(hidden.compact == "••••" && hidden.full == "••••" && !hidden.cached
+                  && hidden.consumption == "今日消耗 ••••", "Mask quota and consumption including help text")
         var other = beta
         other.agentBalance = AgentQuotaAmount(value: 1, unit: "次")
         try check(SiteAccountSection(id: "test", title: "", accounts: [alpha, other], matches: [alpha]).agentBalance == nil,
@@ -324,7 +349,7 @@ enum Agent2APIContractChecks {
                   "Stale, failed and yesterday's readings must not appear as today's figures")
         await client.set(.incompleteToday)
         let incomplete = await coordinator.refreshAll().first?.snapshot?.agent2api
-        try check(incomplete?.confirmsIdle(idleID, monthly: false) == false, "Missing breakdown cannot imply zero traffic")
+        try check(incomplete?.missingActivity(monthly: false) == .unknown, "Missing breakdown cannot imply zero traffic")
         await client.set(.deniedList)
         let restricted = await coordinator.refreshAll().first?.snapshot?.agent2api
         try check(restricted?.directoryUnavailable == true && restricted?.members.count == 2 &&

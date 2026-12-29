@@ -6,6 +6,42 @@ extension AgentQuotaAmount {
     }
 }
 
+/// All three home levels use the same units, coverage labels and privacy mask.
+struct AgentQuotaPresentation {
+    let compact: String
+    let full: String
+    let consumption: String
+    let cached: Bool
+
+    init(_ quota: AgentDashboardQuota, hidden: Bool) {
+        guard !hidden else {
+            compact = "••••"
+            full = "••••"
+            consumption = "今日消耗 ••••"
+            cached = false
+            return
+        }
+        func short(_ reading: AgentQuotaAmount) -> String {
+            RelayNumberFormatter.compactDecimal(reading.value) + (reading.unit.isEmpty ? "" : " " + reading.unit)
+        }
+        let fallback = quota.unlimited ? "不限" : quota.mixedUnits ? "多种单位" : "—"
+        compact = quota.available.map(short) ?? fallback
+        let exact = quota.available?.displayText ?? fallback
+        if let date = quota.cachedAt, quota.available != nil || quota.unlimited {
+            full = exact + " · 缓存采样 " + date.formatted(date: .omitted, time: .shortened)
+            cached = true
+        } else {
+            full = exact
+            cached = false
+        }
+        if let burn = quota.dailyBurn {
+            consumption = (quota.partial ? "今日已记录 " : "今日消耗 ") + short(burn)
+        } else {
+            consumption = "今日消耗 —"
+        }
+    }
+}
+
 /// Centralized presentation formatting. Monetary values are rounded with
 /// decimal `.plain` rounding (traditional 四舍五入) before display.
 enum RelayNumberFormatter {

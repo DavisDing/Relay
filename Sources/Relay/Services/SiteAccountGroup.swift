@@ -1,5 +1,38 @@
 import Foundation
 
+/// Use the selected gateway's full membership, even during search. Provider
+/// estimates and gateway traffic never substitute for missing wallet data.
+struct AgentDashboardQuota: Sendable {
+    let available: AgentQuotaAmount?
+    let unlimited: Bool
+    let dailyBurn: AgentQuotaAmount?
+    let partial: Bool
+    let cachedAt: Date?
+    let mixedUnits: Bool
+
+    init(_ accounts: [AccountModel]) {
+        func sum(_ values: [AgentQuotaAmount]) -> AgentQuotaAmount? {
+            guard let unit = values.first?.unit, !unit.isEmpty, values.allSatisfy({ $0.unit == unit }) else { return nil }
+            let result = AgentQuotaAmount(value: values.reduce(Decimal.zero) { $0 + $1.value }, unit: unit)
+            return result.valid ? result : nil
+        }
+        let balances = accounts.compactMap(\.agentBalance)
+        let burns = accounts.compactMap(\.agentDailyBurn)
+        unlimited = !accounts.isEmpty && accounts.allSatisfy(\.agentUnlimited)
+        mixedUnits = Set(balances.map(\.unit)).count > 1
+        let unknownGroup = accounts.count > 1 && accounts.contains { $0.agentMember?.provider == "unknown" }
+        if accounts.count == 1 {
+            available = balances.first
+            dailyBurn = burns.first
+        } else {
+            available = !unknownGroup && balances.count == accounts.count ? sum(balances) : nil
+            dailyBurn = !unknownGroup ? sum(burns) : nil
+        }
+        cachedAt = accounts.compactMap(\.agentCachedAt).min()
+        partial = burns.count < accounts.count || cachedAt != nil
+    }
+}
+
 /// Whole membership is kept separately from filtered rows so searches never
 /// change a region's credit balance or the channel's measured traffic.
 struct SiteAccountSection: Identifiable, Sendable {
@@ -9,15 +42,7 @@ struct SiteAccountSection: Identifiable, Sendable {
     let matches: [AccountModel]
 
     var agentUsage: Agent2APIUsage? { accounts.first?.agentChannelToday }
-
-    var agentBalance: AgentQuotaAmount? {
-        let values = accounts.compactMap(\.agentBalance)
-        guard values.count == accounts.count, let unit = values.first?.unit, !unit.isEmpty,
-              accounts.first?.agentMember?.provider != "unknown",
-              values.allSatisfy({ $0.unit == unit }) else { return nil }
-        let result = AgentQuotaAmount(value: values.reduce(Decimal.zero) { $0 + $1.value }, unit: unit)
-        return result.valid ? result : nil
-    }
+    var agentBalance: AgentQuotaAmount? { AgentDashboardQuota(accounts).available }
 
     var availablePoints: Decimal? {
         let values = accounts.compactMap(\.availablePoints)

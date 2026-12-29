@@ -66,6 +66,9 @@ public struct AccountModel: Identifiable, Sendable {
     var showsModelUsage: Bool { !kind.isGateway || parentAccountID == nil }
     var agentMember: Agent2APIMember?
     var agentBalance: AgentQuotaAmount?
+    var agentCachedAt: Date?
+    var agentDailyBurn: AgentQuotaAmount?
+    var agentUnlimited = false
     var agentToday: Agent2APIUsage?
     var agentChannelToday: Agent2APIUsage?
     public var earnedPointsToday: Decimal?

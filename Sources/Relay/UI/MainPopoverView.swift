@@ -212,7 +212,7 @@ public struct MainPopoverView: View {
             Text("\(sites.reduce(0) { $0 + $1.matchingAccounts.count }) 个账户")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 0)
-            Text(sites.contains { $0.kind == .agent2api } ? "余额 / 用量" : "余额 / 积分")
+            Text("余额 / 积分")
                 .font(.caption2).foregroundStyle(.secondary)
             Button {
                 withAnimation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation) {
@@ -245,13 +245,13 @@ public struct MainPopoverView: View {
         let title = site.kind.isGateway && site.parents.count == 1 ? site.parents[0].name
             : showAddress ? site.address : site.kind.displayName
         let usage = site.kind == .workbuddy2api ? store.creditTotal(accountIDs: site.enabledParentIDs, consumed: true) : nil
-        let consumption = siteConsumption(site, usage: usage)
+        let quota = agentQuota(site.kind, accounts: site.accounts)
+        let consumption = quota?.consumption ?? siteConsumption(site, usage: usage)
         let subtitle = !site.expandable && !site.sections.isEmpty
             ? site.sections[0].title + " · " + consumption
             : consumption + " · \(site.accounts.count) 个账户"
         let coverage = coverageSuffix(usage)
-        let (balance, fullBalance) = siteValues(site)
-        let quota = site.expandable ? nil : site.accounts.first?.agentBalance
+        let (balance, fullBalance) = quota.map { ($0.compact, $0.full) } ?? siteValues(site)
         return VStack(spacing: 0) {
             HStack(spacing: 3) {
                 Button {
@@ -274,7 +274,7 @@ public struct MainPopoverView: View {
                             .foregroundStyle(.primary).monospacedDigit()
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .layoutPriority(1)
-                            .help(fullBalance + quotaSuffix(quota))
+                            .help(fullBalance)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -283,7 +283,7 @@ public struct MainPopoverView: View {
                 }
                 .buttonStyle(RelayCardButtonStyle())
                 .help(site.kind.displayName + " · " + site.address + coverage)
-                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(valueLabel(site.kind)) \(fullBalance)\(quotaSuffix(quota))")
+                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(valueLabel(site.kind)) \(fullBalance)")
                 .accessibilityValue(!site.expandable ? "" : expanded ? "已展开" : "已折叠")
                 .accessibilityHint(!site.expandable ? "打开账户详情" : "展开或收起此站点的账户")
             }
@@ -327,13 +327,10 @@ public struct MainPopoverView: View {
         let isAgent = kind == .agent2api
         let usage = isAgent ? nil : section.creditUsage
         let warnings = section.accounts.filter { $0.status != .ok }.count
-        let consumption = isAgent ? agentRequests(section.agentUsage)
-            : RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
-        let value = isAgent ? agentTokens(section.agentUsage, compact: true)
-            : amount(section.availablePoints.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
-        let quota = section.agentBalance
-        let full = isAgent ? agentTokens(section.agentUsage, compact: false) + quotaSuffix(quota)
-            : amount(section.availablePoints.map { RelayNumberFormatter.decimal($0) + " 积分" } ?? "—")
+        let quota = agentQuota(kind, accounts: section.accounts)
+        let consumption = quota?.consumption ?? RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
+        let value = quota?.compact ?? amount(section.availablePoints.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
+        let full = quota?.full ?? amount(section.availablePoints.map { RelayNumberFormatter.decimal($0) + " 积分" } ?? "—")
         return VStack(spacing: 0) {
             Button {
                 withAnimation(reduceMotion ? nil : RelayVisualStyle.disclosureAnimation) {
@@ -371,43 +368,30 @@ public struct MainPopoverView: View {
         }
     }
 
+    private func agentQuota(_ kind: ProviderKind, accounts: [AccountModel]) -> AgentQuotaPresentation? {
+        guard kind == .agent2api else { return nil }
+        return AgentQuotaPresentation(AgentDashboardQuota(accounts), hidden: homeAmountsHidden)
+    }
+
     @ViewBuilder
-    private func valueWithQuota(_ text: String, quota: AgentQuotaAmount?) -> some View {
-        if let quota, !homeAmountsHidden {
-            VStack(alignment: .trailing, spacing: 2) {
+    private func valueWithQuota(_ text: String, quota: AgentQuotaPresentation?) -> some View {
+        if quota?.cached == true {
+            HStack(spacing: 3) {
+                Image(systemName: "clock").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                 Text(text)
-                Text("余 " + RelayNumberFormatter.modelMetric(quota.value) + " " + quota.unit)
-                    .font(.caption2).foregroundStyle(.secondary)
             }
         } else {
             Text(text)
         }
     }
 
-    private func quotaSuffix(_ quota: AgentQuotaAmount?) -> String {
-        guard let quota, !homeAmountsHidden else { return "" }
-        return "，可用额度 " + quota.displayText
-    }
-
     private func valueLabel(_ kind: ProviderKind) -> String {
-        if kind == .agent2api { return "今日用量" }
+        if kind == .agent2api { return "可用额度" }
         return kind == .workbuddy2api ? "可用积分" : "余额"
-    }
-
-    private func agentRequests(_ usage: Agent2APIUsage?) -> String {
-        "今日请求 " + amount(usage.map { RelayNumberFormatter.tokens($0.requests) } ?? "—")
-    }
-
-    private func agentTokens(_ usage: Agent2APIUsage?, compact: Bool) -> String {
-        amount(usage.map { (compact ? RelayNumberFormatter.tokens($0.tokens) : $0.tokens.formatted()) + " Token" } ?? "—")
     }
 
     private func siteValues(_ site: SiteAccountGroup) -> (compact: String, full: String) {
         if homeAmountsHidden { return ("••••", "••••") }
-        if site.kind == .agent2api {
-            let usage = store.agentUsage(for: site.enabledParentIDs)
-            return (agentTokens(usage, compact: true), agentTokens(usage, compact: false))
-        }
         if site.kind == .workbuddy2api {
             guard let credits = store.creditTotal(accountIDs: site.enabledParentIDs).value else { return ("—", "—") }
             return (RelayNumberFormatter.compactDecimal(credits) + " 积分", RelayNumberFormatter.decimal(credits) + " 积分")
@@ -418,7 +402,6 @@ public struct MainPopoverView: View {
     }
 
     private func siteConsumption(_ site: SiteAccountGroup, usage: CreditDashboardTotal?) -> String {
-        if site.kind == .agent2api { return agentRequests(store.agentUsage(for: site.enabledParentIDs)) }
         if site.kind == .workbuddy2api {
             return RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
         }
@@ -431,14 +414,7 @@ public struct MainPopoverView: View {
         return " · " + note
     }
 
-    private func agentUsage(_ account: AccountModel) -> Agent2APIUsage? {
-        if account.parentAccountID != nil { return account.agentToday }
-        guard let id = UUID(uuidString: account.id) else { return nil }
-        return store.agentUsage(for: [id])
-    }
-
     private func accountValue(_ account: AccountModel, compact: Bool = true) -> String {
-        if account.kind == .agent2api { return agentTokens(agentUsage(account), compact: compact) }
         if account.kind == .workbuddy2api {
             return amount(account.availablePoints.map {
                 (compact ? RelayNumberFormatter.compactDecimal($0) : RelayNumberFormatter.decimal($0)) + " 积分"
@@ -457,12 +433,13 @@ public struct MainPopoverView: View {
     }
 
     private func accountRow(_ account: AccountModel) -> some View {
-        let consumption = account.kind == .agent2api ? agentRequests(agentUsage(account))
-            : account.kind == .workbuddy2api ? RelayNumberFormatter.creditConsumption(account.todayCreditUsage, hidden: homeAmountsHidden)
-            : "今日消耗 " + money(account.todaySpend, currency: account.currency)
+        let quota = agentQuota(account.kind, accounts: [account])
+        let consumption = quota?.consumption ?? (account.kind == .workbuddy2api
+            ? RelayNumberFormatter.creditConsumption(account.todayCreditUsage, hidden: homeAmountsHidden)
+            : "今日消耗 " + money(account.todaySpend, currency: account.currency))
         let coverage = coverageSuffix(account.todayCreditUsage)
         let health = healthPresentation(account)
-        let fullValue = accountValue(account, compact: false) + quotaSuffix(account.agentBalance)
+        let fullValue = quota?.full ?? accountValue(account, compact: false)
         return HStack(spacing: 3) {
             Button { highlightedAccountID = account.id; onPresentDetail(account) } label: {
                 HStack(spacing: 10) {
@@ -486,7 +463,7 @@ public struct MainPopoverView: View {
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    valueWithQuota(accountValue(account), quota: account.agentBalance)
+                    valueWithQuota(quota?.compact ?? accountValue(account), quota: quota)
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.primary).monospacedDigit().lineLimit(1)
                         .layoutPriority(1).help(fullValue)
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)

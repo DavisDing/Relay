@@ -835,11 +835,17 @@ public final class RelayStore: ObservableObject {
            calendar.isDate(snapshot.fetchedAt, inSameDayAs: presentationDate) {
             model.agentToday = snapshot.agent2api?.todayAccounts?[member.key]
             model.agentChannelToday = snapshot.agent2api?.todayProviders?[member.provider]
-            if let quota = member.quota, let sampled = quota.sampledAt,
+            // The gateway polls wallets independently, often much less frequently
+            // than Relay polls the gateway. Label older readings separately.
+            if let quota = member.quota, quota.state == .measured, let sampled = quota.sampledAt,
                calendar.isDate(sampled, inSameDayAs: presentationDate),
-               sampled <= presentationDate.addingTimeInterval(60),
-               presentationDate.timeIntervalSince(sampled) <= maximumSnapshotAge {
+               sampled <= presentationDate.addingTimeInterval(60) {
                 model.agentBalance = quota.available
+                model.agentUnlimited = quota.unlimited
+                model.agentDailyBurn = quota.dailyBurn
+                if presentationDate.timeIntervalSince(sampled) > maximumSnapshotAge {
+                    model.agentCachedAt = sampled
+                }
             }
         }
         return model
