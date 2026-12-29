@@ -41,6 +41,18 @@ public struct Agent2APIReport: Codable, Sendable, Equatable {
     var todayProviders: [String: Agent2APIUsage]?
     var directoryUnavailable = false
 
+    // Agent2API omits inactive accounts. Only a reconciled breakdown can
+    // distinguish a missing row from an account with no gateway traffic.
+    func confirmsIdle(_ key: String, monthly: Bool) -> Bool {
+        let total = monthly ? month : today
+        let rows = monthly ? monthAccounts : todayAccounts
+        guard !directoryUnavailable, members.contains(where: { $0.key == key }),
+              rows?[key] == nil else { return false }
+        guard let rows else { return total.requests == 0 && total.tokens == 0 }
+        return rows.values.reduce(Decimal.zero) { $0 + Decimal($1.requests) } == Decimal(total.requests)
+            && rows.values.reduce(Decimal.zero) { $0 + Decimal($1.tokens) } == Decimal(total.tokens)
+    }
+
     var valid: Bool {
         let keys = Set(members.map(\.key))
         return today.valid && month.valid && members.allSatisfy(\.valid) && keys.count == members.count
@@ -61,15 +73,58 @@ struct Agent2APIMember: Codable, Equatable, Sendable {
     let enabled: Bool?
     let available: Bool?
     let needsRelogin: Bool?
+    var edition: String?
+    var quota: Agent2APIQuota?
 
     var valid: Bool {
-        Self.validKey(key) && [name, provider, providerLabel].allSatisfy {
-            !$0.isEmpty && $0.count <= 256 && $0.rangeOfCharacter(from: .controlCharacters) == nil
-        }
+        Self.validKey(key) && [name, provider, providerLabel, edition].compactMap { $0 }.allSatisfy(Self.validText)
+            && (quota?.valid ?? true)
+    }
+
+    static func validText(_ text: String) -> Bool {
+        !text.isEmpty && text.count <= 256 && text.rangeOfCharacter(from: .controlCharacters) == nil
     }
 
     static func validKey(_ key: String) -> Bool {
         key.utf8.count == 64 && key.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+}
+
+/// A provider reading is neither a currency balance nor a gateway cost.
+struct AgentQuotaAmount: Codable, Equatable, Sendable {
+    let value: Decimal
+    let unit: String
+
+    var valid: Bool {
+        !value.isNaN && value >= 0 && value <= Decimal(Int64.max)
+            && (unit.isEmpty || (unit.count <= 32 && Agent2APIMember.validText(unit)))
+            && !["%", "％", "percent", "percentage"].contains(unit.lowercased())
+    }
+}
+
+struct Agent2APIQuota: Codable, Equatable, Sendable {
+    enum State: String, Codable, Sendable {
+        case measured, missing, denied, unavailable, failed, stale
+    }
+    let state: State
+    var sampledAt: Date?
+    var available: AgentQuotaAmount?
+    var unlimited = false
+    var frozen: AgentQuotaAmount?
+    var dailyUsed: AgentQuotaAmount?
+    var dailyBurn: AgentQuotaAmount?
+    var plan: String?
+    var nextPackExpiry: Date?
+
+    var valid: Bool {
+        guard state == .measured else {
+            return self == Agent2APIQuota(state: state)
+        }
+        guard let sampledAt, sampledAt.timeIntervalSince1970 > 0,
+              !unlimited || available == nil,
+              nextPackExpiry.map({ $0 > sampledAt }) ?? true,
+              plan.map(Agent2APIMember.validText) ?? true else { return false }
+        return [available, frozen, dailyUsed, dailyBurn].compactMap { $0 }.allSatisfy(\.valid)
     }
 }
 

@@ -243,27 +243,103 @@ public struct AccountDetailView: View {
             if let uid = account.externalID { return snapshot.agent2api?.monthAccounts?[uid] }
             return snapshot.agent2api?.month
         }
-        return HStack(spacing: 12) {
-            agentMetrics(selectedModelDateLabel, usage: day)
-            Divider()
-            agentMetrics("本月", usage: month)
+        return VStack(alignment: .leading, spacing: 8) {
+            if let member = account.agentMember {
+                agentQuota(member)
+                Divider()
+            }
+            HStack(alignment: .top, spacing: 12) {
+                agentMetrics(selectedModelDateLabel, usage: day)
+                Divider()
+                agentMetrics("本月", usage: month, monthly: true)
+            }
         }
         .font(.caption2).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
         .padding(12).relaySummarySurface()
     }
 
-    private func agentMetrics(_ label: String, usage: Agent2APIUsage?) -> some View {
+    private func agentQuota(_ member: Agent2APIMember) -> some View {
+        let quota = member.quota
+        let plan = quota?.plan ?? member.edition
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("可用额度").foregroundStyle(.secondary)
+                if let plan { Text(plan).help(plan) }
+                Spacer()
+                if let sampled = quota?.sampledAt {
+                    Text("采样 " + sampled.formatted(date: .numeric, time: .shortened))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let quota, quota.state == .measured, let sampled = quota.sampledAt {
+                HStack {
+                    if quota.unlimited || quota.available != nil {
+                        Text(quota.available.map { $0.displayText } ?? "不限")
+                            .font(.title3.weight(.semibold))
+                    } else {
+                        Text("上游未提供可用总额").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let frozen = quota.frozen { Text("冻结 " + frozen.displayText) }
+                }
+                if historyCalendar.isDate(sampled, inSameDayAs: presentationDate),
+                   quota.dailyUsed != nil || quota.dailyBurn != nil {
+                    HStack {
+                        if let used = quota.dailyUsed { Text("今日已用 " + used.displayText) }
+                        Spacer()
+                        if let burn = quota.dailyBurn { Text("今日已记录 " + burn.displayText) }
+                    }
+                }
+                if let expiry = quota.nextPackExpiry, expiry > presentationDate {
+                    Text("最近额度包到期 " + expiry.formatted(date: .numeric, time: .shortened))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text(quotaMessage(quota?.state)).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+    }
+
+    private func quotaMessage(_ state: Agent2APIQuota.State?) -> String {
+        switch state {
+        case .missing: return "暂无快照，可先在 Agent2API 查询该账号额度。"
+        case .denied: return "当前 Key 无权读取额度快照。"
+        case .failed: return "Agent2API 上次查询额度失败。"
+        case .stale: return "额度快照已失效，请在 Agent2API 重新查询。"
+        default: return "未能读取额度快照。"
+        }
+    }
+
+    private func agentIdle(monthly: Bool) -> Bool {
+        guard let key = account.externalID, let snapshot = budgetSnapshot else { return false }
+        if !monthly && !historyCalendar.isDate(selectedModelDate, inSameDayAs: presentationDate) { return false }
+        guard historyCalendar.isDate(snapshot.fetchedAt, equalTo: presentationDate,
+                                     toGranularity: monthly ? .month : .day) else { return false }
+        return snapshot.agent2api?.confirmsIdle(key, monthly: monthly) == true
+    }
+
+    private func agentMetrics(_ label: String, usage: Agent2APIUsage?, monthly: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label + " Token").foregroundStyle(.secondary)
-            Text(usage.map { RelayNumberFormatter.tokens($0.tokens) } ?? "—")
-                .font(.title2.weight(.semibold)).help(usage?.tokens.formatted() ?? "未知")
-            Text("请求 " + (usage?.requests.formatted() ?? "—"))
-            Text("成功率 " + (usage?.successRate.map(RelayNumberFormatter.percent) ?? "—"))
-            Text("缓存占比 " + (usage?.cacheRate.map(RelayNumberFormatter.percent) ?? "—"))
-            if let count = usage?.unpricedRequests, count > 0 {
-                Text("\(count.formatted()) 次未定价").foregroundStyle(.secondary)
+            if let usage {
+                Text(RelayNumberFormatter.tokens(usage.tokens))
+                    .font(.title2.weight(.semibold)).help(usage.tokens.formatted())
+                Text("请求 " + usage.requests.formatted())
+                Text("成功率 " + (usage.successRate.map(RelayNumberFormatter.percent) ?? "—"))
+                if account.agentMember == nil || usage.cacheRate != nil {
+                    Text("缓存占比 " + (usage.cacheRate.map(RelayNumberFormatter.percent) ?? "—"))
+                }
+                if let count = usage.unpricedRequests, count > 0 {
+                    Text("\(count.formatted()) 次未定价").foregroundStyle(.secondary)
+                } else {
+                    Text("估算 " + (usage.estimatedUSD.map { RelayNumberFormatter.money($0, currency: .usd) } ?? "—"))
+                }
+            } else if agentIdle(monthly: monthly) {
+                Text("0").font(.title2.weight(.semibold))
+                Text("暂无网关请求").foregroundStyle(.secondary)
             } else {
-                Text("估算 " + (usage?.estimatedUSD.map { RelayNumberFormatter.money($0, currency: .usd) } ?? "—"))
+                Text("—").font(.title2.weight(.semibold))
+                Text("暂无统计数据").foregroundStyle(.secondary)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

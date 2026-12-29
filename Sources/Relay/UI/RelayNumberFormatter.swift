@@ -1,5 +1,11 @@
 import Foundation
 
+extension AgentQuotaAmount {
+    var displayText: String {
+        value.formatted(.number.precision(.fractionLength(0...6))) + (unit.isEmpty ? "" : " " + unit)
+    }
+}
+
 /// Centralized presentation formatting. Monetary values are rounded with
 /// decimal `.plain` rounding (traditional 四舍五入) before display.
 enum RelayNumberFormatter {

@@ -126,12 +126,19 @@ public struct AdaptiveLineChart: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                     .foregroundStyle(Color.secondary.opacity(contrast == .increased ? 0.55 : 0.2))
-                AxisValueLabel()
-                    .font(.system(size: 9))
-                    .foregroundStyle(Color.secondary)
+                if unit == "Token", let number = value.as(Double.self) {
+                    AxisValueLabel {
+                        Text(RelayNumberFormatter.modelMetric(Decimal(number)))
+                            .font(.system(size: 9)).foregroundStyle(Color.secondary)
+                    }
+                } else {
+                    AxisValueLabel()
+                        .font(.system(size: 9))
+                        .foregroundStyle(Color.secondary)
+                }
             }
         }
         .chartYScale(range: .plotDimension(startPadding: 0, endPadding: 18))

@@ -251,6 +251,7 @@ public struct MainPopoverView: View {
             : consumption + " · \(site.accounts.count) 个账户"
         let coverage = coverageSuffix(usage)
         let (balance, fullBalance) = siteValues(site)
+        let quota = site.expandable ? nil : site.accounts.first?.agentBalance
         return VStack(spacing: 0) {
             HStack(spacing: 3) {
                 Button {
@@ -269,11 +270,11 @@ public struct MainPopoverView: View {
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.9)
                         }
                         Spacer(minLength: 6)
-                        Text(balance).font(.body.weight(.medium))
+                        valueWithQuota(balance, quota: quota).font(.body.weight(.medium))
                             .foregroundStyle(.primary).monospacedDigit()
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .layoutPriority(1)
-                            .help(fullBalance)
+                            .help(fullBalance + quotaSuffix(quota))
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -282,7 +283,7 @@ public struct MainPopoverView: View {
                 }
                 .buttonStyle(RelayCardButtonStyle())
                 .help(site.kind.displayName + " · " + site.address + coverage)
-                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(valueLabel(site.kind)) \(fullBalance)")
+                .accessibilityLabel("\(site.kind.displayName)，\(site.address)，\(site.accounts.count) 个账户，\(consumption)\(coverage)，\(valueLabel(site.kind)) \(fullBalance)\(quotaSuffix(quota))")
                 .accessibilityValue(!site.expandable ? "" : expanded ? "已展开" : "已折叠")
                 .accessibilityHint(!site.expandable ? "打开账户详情" : "展开或收起此站点的账户")
             }
@@ -330,7 +331,8 @@ public struct MainPopoverView: View {
             : RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
         let value = isAgent ? agentTokens(section.agentUsage, compact: true)
             : amount(section.availablePoints.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
-        let full = isAgent ? agentTokens(section.agentUsage, compact: false)
+        let quota = section.agentBalance
+        let full = isAgent ? agentTokens(section.agentUsage, compact: false) + quotaSuffix(quota)
             : amount(section.availablePoints.map { RelayNumberFormatter.decimal($0) + " 积分" } ?? "—")
         return VStack(spacing: 0) {
             Button {
@@ -354,7 +356,7 @@ public struct MainPopoverView: View {
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 2)
-                    Text(value).font(.callout.weight(.medium)).monospacedDigit()
+                    valueWithQuota(value, quota: quota).font(.callout.weight(.medium)).monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
                 }
                 .padding(.horizontal, 9).padding(.vertical, 6).contentShape(Rectangle())
@@ -367,6 +369,24 @@ public struct MainPopoverView: View {
                 ForEach(section.matches) { account in accountRow(account).padding(.leading, 22) }
             }
         }
+    }
+
+    @ViewBuilder
+    private func valueWithQuota(_ text: String, quota: AgentQuotaAmount?) -> some View {
+        if let quota, !homeAmountsHidden {
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(text)
+                Text("余 " + RelayNumberFormatter.modelMetric(quota.value) + " " + quota.unit)
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        } else {
+            Text(text)
+        }
+    }
+
+    private func quotaSuffix(_ quota: AgentQuotaAmount?) -> String {
+        guard let quota, !homeAmountsHidden else { return "" }
+        return "，可用额度 " + quota.displayText
     }
 
     private func valueLabel(_ kind: ProviderKind) -> String {
@@ -442,7 +462,7 @@ public struct MainPopoverView: View {
             : "今日消耗 " + money(account.todaySpend, currency: account.currency)
         let coverage = coverageSuffix(account.todayCreditUsage)
         let health = healthPresentation(account)
-        let fullValue = accountValue(account, compact: false)
+        let fullValue = accountValue(account, compact: false) + quotaSuffix(account.agentBalance)
         return HStack(spacing: 3) {
             Button { highlightedAccountID = account.id; onPresentDetail(account) } label: {
                 HStack(spacing: 10) {
@@ -466,7 +486,7 @@ public struct MainPopoverView: View {
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Text(accountValue(account))
+                    valueWithQuota(accountValue(account), quota: account.agentBalance)
                         .font(.system(size: 13, weight: .medium)).foregroundStyle(.primary).monospacedDigit().lineLimit(1)
                         .layoutPriority(1).help(fullValue)
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)

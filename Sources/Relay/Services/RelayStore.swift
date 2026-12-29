@@ -835,6 +835,12 @@ public final class RelayStore: ObservableObject {
            calendar.isDate(snapshot.fetchedAt, inSameDayAs: presentationDate) {
             model.agentToday = snapshot.agent2api?.todayAccounts?[member.key]
             model.agentChannelToday = snapshot.agent2api?.todayProviders?[member.provider]
+            if let quota = member.quota, let sampled = quota.sampledAt,
+               calendar.isDate(sampled, inSameDayAs: presentationDate),
+               sampled <= presentationDate.addingTimeInterval(60),
+               presentationDate.timeIntervalSince(sampled) <= maximumSnapshotAge {
+                model.agentBalance = quota.available
+            }
         }
         return model
     }

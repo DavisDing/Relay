@@ -9,6 +9,7 @@ private actor AgentFixture: HTTPClient {
     enum Mode {
         case normal, empty, wrongDate, wrongOrigin, duplicate, invalid, status(Int), wrongPanel
         case deniedList, duplicateMember, missingAccounts, bareArray
+        case quotaStatus(Int), badQuota, staleQuota, incompleteToday
     }
     private var mode = Mode.normal
     private(set) var requests: [URLRequest] = []
@@ -40,10 +41,37 @@ private actor AgentFixture: HTTPClient {
             "currentAccountId":"private-A","currentAccountIds":{"qoder":"private-A"},
             "providers":[{"id":"qoder","label":"Qoder","count":2},{"id":"trae","label":"Trae","count":1}],
             "hiddenAccounts":{"total":0},"accounts":[
-            {"id":"private-A","displayName":"Alpha","provider":"qoder","enabled":true,"email":"private-mail"},
+            {"id":"private-A","displayName":"Alpha","provider":"qoder","enabled":true,"email":"private-mail","editionLabel":"Pro"},
             {"id":"private-B","displayName":"Beta","provider":"qoder","needsRelogin":true},
             {"id":"private-C","displayName":"Idle","provider":"trae","enabled":false}]}}
             """#)
+        }
+        if url.path == "/api/accounts/usage/snapshot", key == "fixture-key", url.query == nil {
+            if case .quotaStatus(let code) = mode { return response("private-error", status: code) }
+            if case .badQuota = mode { return response(#"{"success":true,"data":{"results":{}}}"#) }
+            let ms = Int64(Date().timeIntervalSince1970) * 1000
+            if case .staleQuota = mode {
+                return response("""
+                {"success":true,"data":{"results":[
+                {"id":"private-A","at":\(ms),"stale":true,"usage":{"available":123}},
+                {"id":"private-B","error":"private-error","lastUsage":{"available":555},"lastSuccessAt":\(ms)},
+                {"id":"private-C","at":\(ms),"lastSuccessAt":\(ms - 86400000),"usage":{"available":6,"unit":"魔粒",
+                "credits":[{"snapshot":true,"daily":true,"key":"used-today","used":9,"unit":"次"}]}}]}}
+                """)
+            }
+            return response("""
+            {"success":true,"data":{"results":[
+            {"id":"private-B","at":\(ms),"usage":{"available":0,"unit":"魔粒","subscription":{"planName":"fixture-key"}}},
+            {"id":"private-A","name":"private-name","error":null,"stale":false,"at":\(ms),"lastSuccessAt":\(ms),
+             "requestId":"private-request","usage":{"available":"123.5","unit":"魔粒","subscription":{"planName":"Plus"},
+             "credits":[{"key":"available","balance":123.5,"unit":"魔粒","snapshot":true},
+             {"key":"frozen","balance":12,"unit":"魔粒","snapshot":true,"expireAt":\(ms + 10000)},
+             {"key":"used-today","used":"7","unit":"次","daily":true,"snapshot":true},
+             {"remain":0,"expireAt":\(ms + 20000)},{"remain":42,"expireAt":\(ms + 86400000)}]}},
+            {"id":"private-other","usage":{"available":888},"at":\(ms)}],
+            "dailyBurn":{"private-A":{"status":"normal","unit":"魔粒","used":"3.5","firstAt":\(ms),"currentAt":\(ms)},
+                         "private-B":{"status":"sampling","unit":"魔粒","used":0,"firstAt":\(ms),"currentAt":\(ms)}}}}
+            """)
         }
         guard url.path == "/api/stats/summary", key == "fixture-key",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
@@ -88,6 +116,7 @@ private actor AgentFixture: HTTPClient {
         {"id":"private-B","provider":"qoder","label":"Beta","requests":2,"totalTokens":\(400 - alphaTokens)}],
         """
         if case .empty = mode { breakdown = #""providers":[],"accounts":[],"# }
+        if case .incompleteToday = mode, range == "today" { breakdown = #""accounts":[],"# }
         return response("""
         {"success":true,"data":{"range":"\(range)","origin":"\(origin)","startDate":"\(start)","endDate":"\(date)",
         \(breakdown)"overview":{\(metrics)},"dailyTrend":[\(rows)],"apiKeys":[{"label":"private-label"}],"clientIps":["private-ip"]}}
@@ -100,7 +129,36 @@ enum Agent2APIContractChecks {
         if !condition { throw AgentCheckError(message) }
     }
 
+    private static func checkQuotaShapes() throws {
+        let payload = #"""
+        {"results":[
+          {"id":"points","at":1800000000000,"usage":{"totalLeft":"15","available":39}},
+          {"id":"account","at":1800000000000,"usage":{"quotaSources":[
+              {"id":"account","localOnly":true,"remaining":75},
+              {"id":"account","remaining":11,"unit":"credits"}]}},
+          {"id":"cycle","at":1800000000000,"usage":{"windows":[{"remaining":50,"resetsAt":1800000010000}]}},
+          {"id":"percent","at":1800000000000,"usage":{"unit":"%","available":73}},
+          {"id":"wallet","at":1800000000000,"usage":{"credits":[{"snapshot":true,"key":"available","balance":9,"unit":"魔粒"}]}},
+          {"id":"unlimited","at":1800000000000,"usage":{"unlimited":true,"available":0}},
+          {"id":"broken","at":1800000000000,"usage":{"available":"12abc"}},
+          {"id":"malformed","at":1800000000000,"usage":{"windows":false}}
+        ]}
+        """#
+        let snapshot = try JSONDecoder().decode(AgentQuotaSnapshot.self, from: Data(payload.utf8))
+        func read(_ id: String) -> Agent2APIQuota {
+            snapshot.quota(for: id, now: Date(timeIntervalSince1970: 1800000000), calendar: .current, safe: { $0 })
+        }
+        try check(read("points").available == AgentQuotaAmount(value: 15, unit: "积分") &&
+                  read("account").available == AgentQuotaAmount(value: 11, unit: "积分") &&
+                  read("wallet").available == AgentQuotaAmount(value: 9, unit: "魔粒"), "Quota source precedence")
+        try check(read("unlimited").unlimited && read("unlimited").available == nil, "Unlimited is not zero")
+        for id in ["cycle", "percent", "broken", "malformed"] {
+            try check(read(id).available == nil, "Ambiguous or invalid scalar balance")
+        }
+    }
+
     @MainActor static func run() async throws {
+        try checkQuotaShapes()
         let client = AgentFixture()
         let registry = ProviderAdapterRegistry.production(client: client)
         var calendar = Calendar(identifier: .gregorian)
@@ -161,6 +219,20 @@ enum Agent2APIContractChecks {
         try check(children.count == 3 && alpha.parentAccountID == account.id && alpha.agentToday?.tokens == 100
                   && report.monthAccounts?[uid]?.tokens == 300 && idle.agentToday == nil && idle.disabled,
                   "Independent day/month readings and idle accounts")
+        guard let quota = alpha.agentMember?.quota, let sampled = quota.sampledAt,
+              let beta = children.first(where: { $0.name == "Beta" }), let idleID = idle.externalID else {
+            throw AgentCheckError("Missing account quota or identity")
+        }
+        try check(quota.available == AgentQuotaAmount(value: 123.5, unit: "魔粒") && quota.frozen?.value == 12
+                  && quota.dailyUsed == AgentQuotaAmount(value: 7, unit: "次")
+                  && quota.dailyBurn == AgentQuotaAmount(value: 3.5, unit: "魔粒"),
+                  "Wallet, frozen balance, daily count and daily burn are independent")
+        try check(quota.plan == "Plus" && alpha.agentMember?.edition == "Pro"
+                  && quota.nextPackExpiry == sampled.addingTimeInterval(86400)
+                  && beta.agentMember?.quota?.available?.value == 0 && beta.agentMember?.quota?.dailyBurn == nil
+                  && beta.agentMember?.quota?.plan == nil, "Plan, expiry, redaction and real zero")
+        try check(idle.agentMember?.quota?.state == .missing && report.confirmsIdle(idleID, monthly: false)
+                  && !report.confirmsIdle(uid, monthly: false), "Missing balance is independent of idle status")
         let detail = store.accountDetail(for: alpha.id)
         try check(detail?.spendPoints.map(\.amount) == [200, 100] && detail?.modelUsages.isEmpty == true
                   && !alpha.showsModelUsage && store.accountDetail(for: idle.id)?.spendPoints.isEmpty == true,
@@ -171,8 +243,15 @@ enum Agent2APIContractChecks {
         try check(site?.accounts.count == 3 && section?.title == "Qoder" && section?.matches.count == 1
                   && section?.accounts.count == 2 && section?.agentUsage?.tokens == 400 && site?.warningCount == 2,
                   "Search preserves full channel and site totals")
+        try check(section?.agentBalance == quota.available, "Channel balance includes all accounts")
+        var other = beta
+        other.agentBalance = AgentQuotaAmount(value: 1, unit: "次")
+        try check(SiteAccountSection(id: "test", title: "", accounts: [alpha, other], matches: [alpha]).agentBalance == nil,
+                  "Never add different units")
+        try check(SiteAccountSection(id: "test", title: "", accounts: [alpha, idle], matches: [alpha]).agentBalance == nil,
+                  "Never show an incomplete channel balance")
         store.updateTemporalPresentation(at: snapshot.fetchedAt.addingTimeInterval(86400))
-        try check(store.dashboardAccounts.allSatisfy { $0.agentToday == nil && $0.agentChannelToday == nil },
+        try check(store.dashboardAccounts.allSatisfy { $0.agentToday == nil && $0.agentChannelToday == nil && $0.agentBalance == nil },
                   "Previous day is not shown as live usage")
         try check(store.agentUsage(for: [account.id]) == nil, "Stale day")
         let coordinator = RefreshCoordinator(repository: reopened, credentialStore: credentials, adapters: registry,
@@ -184,9 +263,10 @@ enum Agent2APIContractChecks {
         }
         try check(coordinator.historyBackfillStates[account.id]?.availableDays == 1, "Batch history")
         let calls = Array((await client.requests).dropFirst(probeCount))
-        try check(calls.count == 9 && calls.filter { $0.url?.path == "/api/accounts" }.count == 1 &&
+        try check(calls.count == 10 && calls.filter { $0.url?.path == "/api/accounts" }.count == 1 &&
+                  calls.filter { $0.url?.path == "/api/accounts/usage/snapshot" }.count == 1 &&
                   calls.filter { $0.url?.query?.contains("range=custom") == true }.count == 4,
-                  "One directory read, plus one range and one active-day read per history query")
+                  "Read the directory and cached quotas once, never during history queries")
         let original = calls[2]
         var proposed = original
         proposed.url = URL(string: "http://127.0.0.1:3065/api/accounts/export")!
@@ -196,6 +276,12 @@ enum Agent2APIContractChecks {
         }
         try check(ProviderRedirectPolicy.redirectedRequest(original: directoryCall, proposed: proposed) == nil,
                   "Directory request may not redirect to export")
+        guard let quotaCall = calls.first(where: { $0.url?.path == "/api/accounts/usage/snapshot" }) else {
+            throw AgentCheckError("Missing quota request")
+        }
+        proposed.url = URL(string: "http://127.0.0.1:3065/api/accounts/usage/start")!
+        try check(ProviderRedirectPolicy.redirectedRequest(original: quotaCall, proposed: proposed) == nil,
+                  "Never start a balance query")
         proposed.url = URL(string: "http://127.0.0.1:3065/api/stats/summary?range=all")!
         try check(ProviderRedirectPolicy.redirectedRequest(original: original, proposed: proposed) == nil, "Redirect to other query")
         for target in ["http://gateway.invalid", "https://user@gateway.invalid"] {
@@ -223,6 +309,22 @@ enum Agent2APIContractChecks {
             try check(result.first?.error == expected, "Unexpected report error")
             try check(try reopened.snapshot(accountID: account.id) == snapshot, "Failed refresh erased cached report")
         }
+        for mode in [AgentFixture.Mode.quotaStatus(403), .quotaStatus(404), .badQuota] {
+            await client.set(mode)
+            let partial = await coordinator.refreshAll().first?.snapshot?.agent2api
+            let expected: Agent2APIQuota.State
+            if case .quotaStatus(403) = mode { expected = .denied } else { expected = .unavailable }
+            try check(partial?.members.first?.quota?.state == expected && partial?.todayAccounts?[uid]?.tokens == 100,
+                      "Optional quota failure must preserve independent activity")
+        }
+        await client.set(.staleQuota)
+        let cached = await coordinator.refreshAll().first?.snapshot?.agent2api?.members
+        try check(cached?.first?.quota?.state == .stale && cached?.first?.quota?.available == nil
+                  && cached?.dropFirst().first?.quota?.state == .failed && cached?.last?.quota?.dailyUsed == nil,
+                  "Stale, failed and yesterday's readings must not appear as today's figures")
+        await client.set(.incompleteToday)
+        let incomplete = await coordinator.refreshAll().first?.snapshot?.agent2api
+        try check(incomplete?.confirmsIdle(idleID, monthly: false) == false, "Missing breakdown cannot imply zero traffic")
         await client.set(.deniedList)
         let restricted = await coordinator.refreshAll().first?.snapshot?.agent2api
         try check(restricted?.directoryUnavailable == true && restricted?.members.count == 2 &&
@@ -235,6 +337,11 @@ enum Agent2APIContractChecks {
         await client.set(.status(429))
         let limited = await coordinator.refreshAll()
         try check(limited.first?.error == .rateLimited(retryAfter: 42), "Retry-After")
+        await client.set(.quotaStatus(429))
+        let independent = RefreshCoordinator(repository: reopened, credentialStore: credentials, adapters: registry,
+                                              calendar: calendar, maxRetryCount: 0)
+        let quotaLimited = await independent.refreshAll()
+        try check(quotaLimited.first?.error == .rateLimited(retryAfter: 42), "Quota Retry-After")
         print("PASSED: Agent2API gateway reports, account lifecycle, history, redaction and error isolation")
     }
 }

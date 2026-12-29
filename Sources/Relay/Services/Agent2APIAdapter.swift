@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Read only public status, visible account metadata and aggregate reports.
+/// Read only public status, visible account metadata, cached quotas and reports.
 public struct Agent2APIAdapter: ProviderAdapter {
     public let kind: ProviderKind = .agent2api
     private let client: any HTTPClient
@@ -14,7 +14,7 @@ public struct Agent2APIAdapter: ProviderAdapter {
     }
 
     public func validateAccount(_ account: AccountConfiguration, credential: ProviderCredential) async throws {
-        let status: PanelStatus = try await get(account, credential: nil)
+        let status: PanelStatus = try await get(account, credential: nil, endpoint: .status)
         guard !status.version.isEmpty else { throw ProviderError.incompatibleResponse }
         // Editing a key must verify management access even when no snapshot is requested.
         let check: CountReport = try await get(account, credential: credential,
@@ -35,15 +35,32 @@ public struct Agent2APIAdapter: ProviderAdapter {
         let models = try row.models(credential: credential)
         let directory: Directory?
         do {
-            let result: Directory = try await get(account, credential: credential, directory: true)
+            let result: Directory = try await get(account, credential: credential, endpoint: .accounts)
             directory = result
         } catch ProviderError.forbidden {
             directory = nil
         } catch ProviderError.server(statusCode: 404) {
             directory = nil
         }
+        var quotas: AgentQuotaSnapshot?
+        var fallback = Agent2APIQuota.State.unavailable
+        if directory?.accounts.isEmpty == false {
+            do {
+                quotas = try await get(account, credential: credential, endpoint: .quota)
+            } catch let error as ProviderError {
+                switch error {
+                case .rateLimited: throw error
+                case .forbidden, .unauthorized: fallback = .denied
+                case .transport, .server, .incompatibleResponse: break
+                default: throw error
+                }
+            }
+            try Task.checkCancellation()
+        }
         let breakdown = try makeReport(account.id, credential, day: day, month: month,
-                                       daily: daily.data, monthly: report.data, directory: directory)
+            daily: daily.data, monthly: report.data, directory: directory) { id, safe in
+                quotas?.quota(for: id, now: now, calendar: calendar, safe: safe) ?? Agent2APIQuota(state: fallback)
+            }
         var capabilities: ProviderCapabilities = [.todayUsage, .monthlyUsage, .requestCount]
         if models != nil { capabilities.insert(.modelUsage) }
         return ProviderSnapshot(accountID: account.id, balance: nil, todaySpend: nil, monthSpend: nil,
@@ -106,11 +123,17 @@ public struct Agent2APIAdapter: ProviderAdapter {
         return (data, days)
     }
 
+    private enum Endpoint: String {
+        case status = "/api/panel/status"
+        case summary = "/api/stats/summary"
+        case accounts = "/api/accounts"
+        case quota = "/api/accounts/usage/snapshot"
+    }
+
     private func get<T: Decodable>(_ account: AccountConfiguration, credential: ProviderCredential?,
-                                   query: [URLQueryItem] = [], directory: Bool = false) async throws -> T {
+                                   endpoint: Endpoint = .summary, query: [URLQueryItem] = []) async throws -> T {
         let origin = try ProviderURLNormalizer.gatewayOrigin(from: account.siteOrigin)
-        let path = credential == nil ? "/api/panel/status" : directory ? "/api/accounts" : "/api/stats/summary"
-        var url = origin.appendingPathComponent(path)
+        var url = origin.appendingPathComponent(endpoint.rawValue)
         if !query.isEmpty { url.append(queryItems: query) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpShouldHandleCookies = false
@@ -158,6 +181,7 @@ public struct Agent2APIAdapter: ProviderAdapter {
     private struct DirectoryEntry: Decodable {
         let id: String
         let displayName, name, nickname, provider: String?
+        let editionLabel, edition: String?
         let enabled, available, needsRelogin: Bool?
     }
 
@@ -191,7 +215,7 @@ public struct Agent2APIAdapter: ProviderAdapter {
 
     private func makeReport(_ parent: UUID, _ credential: ProviderCredential, day: Agent2APIUsage,
                             month: Agent2APIUsage, daily: Summary, monthly: Summary,
-                            directory: Directory?) throws -> Agent2APIReport {
+                            directory: Directory?, quota: (String, (String?) -> String?) -> Agent2APIQuota) throws -> Agent2APIReport {
         let secret = credential.secret.trimmingCharacters(in: .whitespacesAndNewlines)
         func safe(_ value: String?) -> String? {
             guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -246,7 +270,9 @@ public struct Agent2APIAdapter: ProviderAdapter {
             let name = [entry?.displayName, entry?.nickname, entry?.name, row?.label]
                 .compactMap { safe($0) }.first { $0 != id } ?? "账号 " + String(key.prefix(6))
             return Agent2APIMember(key: key, name: name, provider: provider, providerLabel: title,
-                enabled: entry?.enabled, available: entry?.available, needsRelogin: entry?.needsRelogin)
+                enabled: entry?.enabled, available: entry?.available, needsRelogin: entry?.needsRelogin,
+                edition: safe(entry?.editionLabel) ?? safe(entry?.edition),
+                quota: entry == nil ? nil : quota(id, safe))
         }
         if directory != nil {
             let visible = Set(report.members.map(\.key))

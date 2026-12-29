@@ -10,6 +10,15 @@ struct SiteAccountSection: Identifiable, Sendable {
 
     var agentUsage: Agent2APIUsage? { accounts.first?.agentChannelToday }
 
+    var agentBalance: AgentQuotaAmount? {
+        let values = accounts.compactMap(\.agentBalance)
+        guard values.count == accounts.count, let unit = values.first?.unit, !unit.isEmpty,
+              accounts.first?.agentMember?.provider != "unknown",
+              values.allSatisfy({ $0.unit == unit }) else { return nil }
+        let result = AgentQuotaAmount(value: values.reduce(Decimal.zero) { $0 + $1.value }, unit: unit)
+        return result.valid ? result : nil
+    }
+
     var availablePoints: Decimal? {
         let values = accounts.compactMap(\.availablePoints)
         guard values.count == accounts.count else { return nil }
