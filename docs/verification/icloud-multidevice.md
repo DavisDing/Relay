@@ -65,7 +65,7 @@ scripts/verify-icloud-sync.sh \
 | ID | 检查 | 判定 |
 |---|---|---|
 | SYNC-001 | `credentials-excluded` | local、remote、expected JSON 中不能出现 secret、token、API key、Cookie、Pipio 数值用户 ID 等凭据字段或敏感标记；允许不具备秘密含义的 `credentialReference`。 |
-| SYNC-002 | `tombstone-and-schema` | 顶层与 settings schema 为 `1`，记录结构可解析；删除 tombstone 被保留，并能抑制删除时间之前的账户记录。 |
+| SYNC-002 | `tombstone-and-schema` | 同步文件顶层 `schemaVersion` 为 `2`，内部 `settings.schemaVersion` 为 `1`。记录结构可解析，删除标记保留并抑制更早的账户记录。 |
 | SYNC-003 | `conflict-copies-retained` | `conflicts/` 中至少存在两个可解析且版本不同的 payload；脚本只读，不删除或标记已解决。 |
 | SYNC-004 | `offline-local-availability` | 本地 fixture 明确声明本地数据可用、云端不可用，并保留至少一个账户。 |
 | SYNC-005 | `real-second-mac` | 永远不能由 fixture 自动判定通过；没有真实第二台 Mac 时为 `blocked`/`not_run`。 |

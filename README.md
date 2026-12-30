@@ -1,323 +1,204 @@
-# Relay / 驿站
+<p align="center">
+  <img src="Resources/AppIcon.png" width="96" alt="Relay 应用图标">
+</p>
 
-Relay 是一款面向 Apple Silicon 的 macOS 菜单栏应用，用于只读监控多个 AI 服务商、多个账户的余额、消费、积分和用量。应用直接访问供应商接口，不经过 Relay 自建服务器；本地业务数据优先，单个账户刷新失败不会覆盖其他账户或已有快照。
+<h1 align="center">Relay · 驿站</h1>
 
-> 本文按当前代码整理，基线为 **2026-09-26** 的 `main` 分支提交 `566a162`。它描述“目前实际实现”，需求文档中的规划项不会被当作已完成能力。
+<p align="center">
+  在 Mac 菜单栏查看多个 AI 账户的余额、今日消费和 Token 用量。<br>
+  macOS 27.0 及以上 · Apple Silicon · SwiftUI + AppKit
+</p>
 
-## 当前状态速览
+<p align="center">
+  <a href="https://github.com/DavisDing/Relay/releases">下载发布包</a> ·
+  <a href="#安装与更新">安装与更新</a> ·
+  <a href="#接入供应商">接入供应商</a> ·
+  <a href="#数据与隐私">数据与隐私</a> ·
+  <a href="#开发与验证">开发与验证</a>
+</p>
 
-| 范围 | 当前状态 | 说明 |
-| --- | --- | --- |
-| macOS 菜单栏应用 | 已实现 | SwiftUI + AppKit，默认 accessory app，不显示 Dock 图标 |
-| Pipio 多账号监控 | 已实现 | 余额、今日/月度消费、模型用量、趋势、账户级汇率 |
-| DeepSeek 余额 | 已实现 | 使用官方余额接口，按供应商返回币种展示 |
-| DeepSeek 历史/模型用量 | 条件实现 | 需要用户手动填写可选平台 `userToken`；失败时保留余额并标记为部分数据 |
-| Agent2API 网关 | 已实现，待实机对账 | 只读账号额度快照、网关请求、Token、成功率、缓存占比、估算费用与日模型趋势 |
-| workbuddy2api 网关 | 已实现 | 网关积分、内部账号状态和统计；只读监控，不提供远端子账户管理 |
-| 本地持久化 | 已实现 | 版本化 JSON，凭据与业务数据分离 |
-| iCloud Drive 普通文件同步 | 已实现 | 仅同步非秘密数据，带协调读写、合并和冲突处理 |
-| 全局快捷键 | 已实现 | 显示/隐藏面板、刷新全部账户；仅保存本机配置 |
-| 开机启动、低余额通知、应用更新 | 已实现 | 能力受 macOS 应用包、通知授权和 GitHub Release 条件影响 |
-| 首页金额/积分隐藏 | 已实现 | 首页可一键隐藏余额、今日消费和积分，菜单栏行为不受影响 |
-| 自定义 OpenAI 兼容端点 | 未实现 | UI 明确标记为后续扩展 |
-| 导入/导出配置 | 未实现 | 不属于当前版本已交付能力 |
-| 真实双 Mac iCloud 验收 | 未完成 | 离线 fixture 检查已具备，但不能替代第二台真实 Mac 验证 |
+<p align="center">
+  <img src="docs/screenshots/home.png" width="320" alt="浅色首页，三个计费账户今日共消费 42.86 元，网关积分单独显示">
+  &nbsp;
+  <img src="docs/screenshots/detail.png" width="336" alt="深色账户详情，展示今日消费、月预算进度、近七日趋势和模型用量">
+</p>
 
-## 需求与实现对照
+Relay 直接读取供应商接口，在本机保存快照和每日汇总。打开面板即可看上次成功的数据，某个账户刷新失败时，其他账户仍能继续更新。Relay 不代理模型请求、不充值，也不在远端启停账号。
 
-### P0：可用闭环
+上图中，DeepSeek 的 ¥19.22 和 Pipio 的 ¥23.64 合计为 **¥42.86**。本地网关的积分单独列出。本文配图均用当前 SwiftUI 页面和离线示例数据渲染，实际内容取决于账户权限与供应商返回值。
 
-| 需求 | 实现情况 |
-| --- | --- |
-| Pipio 单账号/多账号添加、编辑、启用、停用、删除 | 已实现。设置中的账号管理支持顶层账号操作；删除会清理本地账号、快照、历史、同步 tombstone 和凭据引用。 |
-| 保存运行时认证信息 | 已实现。Pipio 管理 Token、Pipio 数值用户 ID、DeepSeek API Key、可选 DeepSeek 平台 `userToken` 和网关 API Key 写入本机私有凭据文件。 |
-| 读取站点状态、余额、累计/今日数据 | 已实现。不同供应商按其实际接口能力返回；缺失数据保持未知，不把未知伪装成 `0`。 |
-| 菜单栏摘要、首页账户列表、账户详情 | 已实现。菜单栏保留状态图标和可用的今日消费数字；首页显示账户投影、汇总和状态；详情页显示趋势及可用模型分析。 |
-| 手动刷新、定时刷新、失败保留旧数据、退避/错误隔离 | 已实现。默认刷新间隔为 5 分钟，可配置为 1/5/15/30 分钟；默认全局最多 3 个账户、每站点原点 1 个，同账户请求合并。支持取消与共享限流冷却，失败保留旧快照。账户健康区分凭据、权限、限流、网络、接口/供应商与存储问题。 |
-| 本地历史和设置持久化 | 已实现。业务数据使用版本化本地 JSON；历史保留可配置为 1 个月、半年、1 年或永久。 |
-| iCloud Drive 同步非秘密数据 | 已实现。同步目录由系统目录选择器授权并保存 security-scoped bookmark；目录不可用时本地功能继续工作。 |
+## 安装与更新
 
-### P1：产品完整度
+1. 在 [GitHub Releases](https://github.com/DavisDing/Relay/releases) 选择一个版本，下载 `Relay-<版本>-macos-arm64.dmg` 或同版本的 ZIP。两种格式包含同一个应用。
+2. 核对文件后打开 DMG，将 **Relay.app** 拖到「应用程序」。使用 ZIP 时先解压，再移动应用。
+3. 启动 Relay，点击菜单栏的闪电图标。应用常驻菜单栏，默认没有 Dock 图标。
+4. 点击「添加账户」，填写名称和供应商信息。可先点「测试连接」，再点「保存」。连接测试不会保存账户。
 
-| 需求 | 实现情况 |
-| --- | --- |
-| DeepSeek 官方余额 | 已实现。余额固定请求 `https://api.deepseek.com/user/balance`，不使用平台 `userToken`。 |
-| DeepSeek 历史用量 | 已实现但依赖用户配置。填写平台 `userToken` 后访问平台用量接口，历史日桶、今日和首次 7 日回填统一按 GMT+8 计算；接口失败不会清空余额。 |
-| 历史趋势、分模型用量 | 已实现。Relay 保存每日聚合历史，当前详情页展示近 7 日；业务层支持读取更长的历史窗口（默认最多 30 日）。Pipio 提供模型 Token/缓存/消费，DeepSeek 在平台数据可用时提供历史日用量和模型数据，WorkBuddy2API Panel 提供按日积分趋势、子账户用量和网关模型明细。 |
-| 开机启动 | 已实现。使用 `SMAppService.mainApp`；未打包的 SwiftPM 环境无法注册时显示真实错误。 |
-| 全局快捷键 | 已实现。支持“显示/隐藏 Relay 面板”和“刷新全部账户”；未实现“打开设置”快捷键。未打包环境不会虚报注册成功。 |
-| 低余额阈值与通知 | 已实现。按账户阈值判断，默认阈值为 20；通知按账户和自然日去重，未授权或发送失败不会提前记为已通知。 |
+> **安装前请注意**　发布包使用 ad-hoc 签名，未经 Developer ID 签名或 Apple 公证。首次打开可能被 macOS 拦截。请先确认来源与文件完整性，只在信任该版本时按系统「隐私与安全性」提示操作。
 
-### P2 与扩展范围
+<details>
+<summary>如何核对下载文件的 SHA-256</summary>
 
-- **自定义 New API / OpenAI 兼容站点**：当前未实现，添加账户界面会提示该能力尚未启用。
-- **配置导入/导出**：当前未实现。
-- **更多供应商适配器**：当前已经额外实现 `workbuddy2api` 和 Agent2API，但尚未提供通用自定义适配器机制。
-- **应用内检查更新**：当前已实现为 GitHub Releases 检查和用户确认下载，不会静默替换或自动重启。
-
-## 支持的供应商
-
-### Pipio
-
-用户在添加账户时提供站点地址、Pipio 管理 Token 和数值用户 ID。Relay 会拆分站点 origin、管理 API 基址和模型 API 基址：
-
-- 站点状态：`/api/status`
-- 账户验证和余额：`/api/user/self`
-- 月度统计：`/api/log/self/stat`
-- 当日看板与模型明细：`/api/data/self`
-- 请求头：`Authorization: Bearer <management-token>`、`Pipio-User: <numeric-user-id>`
-
-`quota_per_unit`、币种和站点美元/人民币汇率在运行时按账户读取。Pipio 管理 Token 不会被当作 `/v1` 模型 API Key 使用。今日消费、模型消费和官网看板数据使用同一份当天看板口径；数据不完整时保持未知。
-
-### DeepSeek
-
-- API Key 只用于官方余额接口。
-- 平台 `userToken` 是可选项，只能由用户手动输入，用于历史用量接口。
-- Relay 不读取浏览器 Cookie，不获取网页会话，也不自动抓取登录状态。
-- 未填写 `userToken` 时，详情页显示“仅查询余额”。
-- 平台接口结构变化、认证失败或数据不完整时，余额仍可用，历史部分标记为 partial/unsupported，而不是写入 0。
-
-### Agent2API
-
-添加账户时选择 **Agent2API**，填写自己的网关地址（本机示例 `http://127.0.0.1:3065`，远程必须用 HTTPS）和可访问管理接口的 API Key，点击「测活」后保存。粘贴带路径的地址时只保留协议、主机和端口。换站须重新填写 Key。
-
-- 反向代理须允许 GET `/api/panel/status`、`/api/stats/summary` 和 `/api/accounts`。显示额度还需允许 GET `/api/accounts/usage/snapshot`。若返回 403，请核对 Key 权限和面板「设置 → 安全 → 管理接口访问控制」。Relay 不读取浏览器登录态。
-- 首页按网关 → 渠道 → 账号展开，可搜索渠道或账号名。账号列表包含未产生请求的账号。若列表接口返回 403 或 404，只显示报表中能识别的账号。账号详情按日和本月单独取数，能核实无请求时显示“暂无网关请求”，无法核实时保持未知。右键可查看网关详情。
-- Relay 只读取已缓存的额度。若提示暂无快照，请先在 Agent2API 查询对应账号额度，再刷新 Relay。详情按上游提供的字段展示采样时间、可用与冻结额度、今日已用次数、今日已记录消耗、套餐和额度包到期时间。首页网关、渠道和账号右侧显示可用额度，左侧显示今日消耗或已记录值。仅对读数齐全且单位相同的账号合计额度。同名积分按面值统计，不能跨渠道兑换。余额与消耗各自显示较早的当日采样时钟，悬停可查看采样时间。消耗采样从当日中途开始或有重置时标为今日已记录。额度接口异常会显示对应原因。
-- 统计覆盖整个网关，排除本机直连。同一网关的多个 Key 共用同一份统计口径。网关和 Mac 应使用相同时区，报表日期不一致时保留上次成功数据。
-- 点选近 7 日 Token 趋势查看当日请求、成功率、缓存占比及模型明细。编辑账户可补齐近 7 或 30 日，历史空白日保持未知。美元估算仅供参考，未定价时不显示相应总价。网关额度不计入货币余额、实际消费汇总或月预算。
-
-### WorkBuddy2API Panel
-
-选择 **WorkBuddy2API Panel**，填写网关地址与 API Key。本机默认地址为 `http://localhost:7863`，非回环地址需要 HTTPS。粘贴面板地址时只保留协议、主机和端口。反向代理需在根路径开放以下只读接口。
-
-- `/healthz` 用于识别服务。返回 503 时仍会检查账户状态，空池也可以保存。
-- `/status` 提供可用积分、到期信息、暂停选号、停用、认证、冷却、限额与连续失败状态。
-- `/panel/api/usage` 提供今日、本月及历史日用量。编辑网关可回填近 7 或 30 天。统计不可用时仍可更新状态及余额。
-
-点选近 7 日趋势可查看该日尝试次数和 Token。子账户详情只显示该 UID 的用量。右键点击子账户，选择“查看网关详情”可查看全网关的日模型表。首页样本不全时显示“今日已记录”，悬停可查看覆盖情况。无扣费样本时显示“—”，有样本的零消耗显示“0.00 积分”。积分与货币分开统计。Relay 不执行远端管理操作。
-
-首页按网关 → 国内 / 国际 → 账号展开。未提供有效区域的账号归入“未知区域”。搜索某个账号时仍显示整个区域的可用积分。只有一个账号时直接进入详情。
-
-网关作为父账号管理，内部账号作为首页投影。网关删除会连带删除本地快照、历史和凭据引用；隐藏网关不会显示内部账号，但仍可后台刷新。
-
-## 核心行为
-
-### 账户管理
-
-- 设置 → 账号管理可以启用/停用、隐藏/取消隐藏和删除顶层账号。
-- 隐藏账号仍参与后台刷新，但不进入首页账户列表、汇总、网关提示和低余额通知。
-- 首页提供金额/积分显示切换，可将首页余额、今日消费和网关积分替换为 `••••`；该显示偏好保存在本机，不改变原始数据。
-- 编辑账户时支持修改名称、低余额阈值、网关地址、手动美元/人民币汇率及供应商凭据。
-- 保存前会先检查所有必填字段；保存失败留在当前页面并尽量回滚旧凭据，不清空用户输入。
-- 从首页打开的设置、添加、编辑、详情窗口，显式关闭/取消/保存成功后返回首页；点击应用外部或隐藏面板则保留当前页面状态。
-- 账号操作菜单统一使用紧凑的下拉指示图标，账号操作仍包括详情、编辑、同步、启用/停用和删除。
-
-### 金额、未知值和汇总
-
-- 未知、未支持、部分覆盖和真实的 0 分开处理。
-- 跨币种汇总只使用账户专属且有效的换算参数。
-- Pipio 的 `quota_per_unit` 与 USD→CNY 汇率是两个不同参数，不能混用。
-- 编辑账户可设置手动 `1 USD = … CNY`；手动值优先于站点值，清空后恢复自动模式。
-- 缺少可信换算参数时不伪造人民币金额，也不把账户强行计入完整汇总。
-- workbuddy2api 的积分使用独立于金额汇总的积分卡片和指标。
-
-### 模型用量
-
-- 优先使用供应商返回的 `token_used`。
-- 缺少总数时，按有效的普通输入、缓存读取、缓存写入和输出 Token 求和，每个独立分量只计一次。
-- 缓存读取占比按有效分子/分母计算；缺字段、负数或分母为 0 时保持未知。
-- 模型按消费金额降序排列，同额按模型名稳定排序；免费模型保留，未知消费排在最后。
-- Token 列使用十进制 K/M/B/T/P/E 缩写，悬停和辅助功能保留完整整数。
-
-## 架构
-
-Relay 没有传统远程后端；所有业务在本机运行：
-
-```text
-SwiftUI / AppKit 菜单栏与窗口
-                │
-                ▼
-RelayStore / AccountService / RefreshCoordinator
-       ├── ProviderAdapterRegistry
-       │     ├── PipioAdapter ─────── URLSession ─── pipio.io
-       │     ├── DeepSeekAdapter ──── URLSession ─── api.deepseek.com
-       │     ├── Agent2APIAdapter ───── URLSession ─ Agent2API 网关
-       │     └── WorkBuddy2APIAdapter ─ URLSession ─ workbuddy2api 网关
-       ├── FileCredentialStore ─── 本机私有凭据 JSON
-       ├── FileLocalRepository ─── 本地业务 JSON
-       └── FileSyncService ─────── iCloud Drive 普通文件
-```
-
-主要模块：
-
-```text
-Sources/Relay/
-├── Models/       领域模型、快照、同步和 DeepSeek 用量模型
-├── Persistence/  LocalRepository、本地 JSON 读写
-├── Services/     适配器、账户、刷新、汇总、凭据、同步、更新
-├── UI/           菜单栏、首页、详情、添加/编辑、设置和冲突页面
-└── main.swift    应用入口和 accessory app 生命周期
-```
-
-## 数据与安全边界
-
-### 本地文件
-
-**升级提示**　当前版本只读写 schema 3 本地业务库。已经用 Relay 0.1.80 完成迁移的用户和新用户可直接使用。若仍使用 schema 2 本地库，请先用 0.1.80 打开并确认账户加载成功，再升级。当前版本遇到旧库会保留原文件并提示版本不受支持。同步与备份仍使用独立的 schema 2。
-
-- 业务数据：`~/Library/Application Support/cloud.dinghao.relay/relay-local-v1.json`
-- 凭据数据：`~/Library/Application Support/cloud.dinghao.relay/relay-credentials-v1.json`
-- 应用支持目录权限：`0700`
-- JSON 文件权限：`0600`
-- 写入使用临时文件和原子替换；未知 schema 版本拒绝读取，避免被新版本覆盖。
-
-### 凭据规则
-
-当前产品明确选择 **不使用 macOS Keychain**。凭据文件是本机明文 JSON 加 POSIX 文件权限保护，不等同于 Keychain，不提供 Secure Enclave、硬件绑定、主密码加密或逐次访问授权提示。
-
-凭据只允许出现在：
-
-1. 本机私有凭据文件；
-2. 发起供应商请求期间的进程内存；
-3. 系统网络栈发送的 HTTPS 请求头。
-
-凭据不会写入本地业务 JSON、iCloud 同步文件、源码、文档、日志、诊断导出或 UI 回显。Relay 不读取浏览器 Cookie，也不会同步凭据；在另一台 Mac 导入账户元数据后必须重新填写凭据。
-
-## 构建与运行
-
-### 环境要求
-
-- macOS 27
-- Apple Silicon
-- Swift Package Manager
-- Swift 5.9 语言模式
-- 当前包的最低部署目标：macOS 27.0
-
-### 本地构建
-
-项目没有第三方 Swift Package 依赖。可使用：
+从同一条 Release 下载 `Relay-<版本>-sha256.txt`。在下载目录执行下面的命令，将文件名替换为实际下载的名称。使用 ZIP 时改为对应的 ZIP 文件名。
 
 ```bash
-HOME=/tmp/relay-home \
-SWIFTPM_MODULECACHE_OVERRIDE=/tmp/relay-cache \
-CLANG_MODULE_CACHE_PATH=/tmp/relay-clang \
-SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
-swift build --scratch-path /tmp/relay-build
+cd ~/Downloads
+shasum -a 256 'Relay-<版本>-macos-arm64.dmg'
 ```
 
-当前验证环境下，上述命令可完成构建；SwiftPM 可能打印 Command Line Tools 缓存或链接搜索路径警告，但不影响本次构建结果。正式打包应使用 macOS 27 / Xcode 27 工具链。
+对照校验文件中**同名文件**的摘要。若不一致，请停止安装。这个校验文件同时列出 ZIP 和 DMG，只下载一个包时只需核对对应行。同源摘要用于检查完整性，无法独立认证发布者身份。
 
-### 运行
+</details>
+
+### 更新已有版本
+
+在「设置 → 关于」检查版本并确认下载。Relay 核对仓库、版本、文件名和 SHA-256，通过后将安装包保存到「下载」。退出 Relay，再手动替换「应用程序」中的旧版。如果 GitHub API 限流，Relay 会尝试从同一仓库的公开发布页获取版本和校验文件。校验失败会停止下载，应用不会自动替换自身。
+
+**旧库提示**　当前本地业务库只接受 schema 3。0.1.80 提供的一次性迁移已结束。遇到不支持的版本时会保留原文件并停止写入。升级前请在可用版本中做好备份，勿删除原文件或把版本不支持当作文件损坏处理。
+
+## 接入供应商
+
+| 供应商 | 添加账户时填写 | 可查看的数据 |
+|---|---|---|
+| **Pipio** | HTTPS 站点、管理 Token、数值 User ID | 余额、看板今日消费、月消费、请求、日趋势与模型明细 |
+| **DeepSeek** | 官方 API Key。用量查询可另填平台 `userToken` | API Key 可查余额。平台用量可用时增加日/月消费、Token 与模型明细 |
+| **WorkBuddy2API Panel** | 网关地址与 API Key。本机示例 `http://localhost:7863` | 网关、区域和子账户的可用积分、扣费样本、请求尝试、Token 与状态 |
+| **Agent2API** | 网关地址与有管理接口读取权限的 API Key。本机示例 `http://127.0.0.1:3065` | 可见账号、缓存额度、当日消耗、网关请求、Token、成功率、缓存占比与美元估算 |
+
+Pipio 与 DeepSeek 仅支持 HTTPS。两种网关仅对 `localhost`、`127.0.0.1` 和 `::1` 接受 HTTP，局域网和公网地址均须用 HTTPS。网关地址只保留协议、主机和端口，使用反向代理时请让下列接口在站点根路径可用。换站后需要重新填写 Key。
+
+<details>
+<summary>Pipio 与 DeepSeek 的凭据和统计口径</summary>
+
+- **Pipio** 可以填写 `https://pipio.io` 或带 `/v1` 的站点地址。请使用管理 Token 和数字 User ID。模型调用 Key 无法代替管理 Token。Relay 通过 `/api/status` 读取计价参数，通过 `/api/user/self` 读取账户，通过 `/api/data/self` 读取今日看板与模型，通过 `/api/log/self/stat` 读取月度及历史统计。当前按站点的人民币展示配置计算，缺少必要参数时不使用旧美元字段推算。
+- **DeepSeek** 的余额固定读取 `https://api.deepseek.com/user/balance`。平台用量依赖用户手填的可选令牌和平台内部接口，按北京时间统计。平台接口变化或令牌失效时，余额仍可独立更新。Relay 不读取浏览器 Cookie。
+
+</details>
+
+<details>
+<summary>WorkBuddy2API Panel 的接口与积分</summary>
+
+- `GET /healthz` 识别服务。面板返回 503 时仍会核实服务身份和账户状态，空池也可保存。
+- `GET /status` 提供可用积分、到期、停用、暂停选号、认证、限额、冷却和连续失败状态。
+- `GET /panel/api/usage` 提供今日、当月和历史日用量。统计不可用时仍可更新状态和可用积分。
+
+首页按网关、区域、账号展开。请求数包含重试和失败尝试。没有扣费样本时积分未知，有样本且扣费为零时才显示零。积分单价按有扣费样本的 Token 计算。子账户按 UID 显示自己的用量，网关模型表覆盖全部账号。
+
+</details>
+
+<details>
+<summary>Agent2API 的接口、额度快照与估算</summary>
+
+- `GET /api/panel/status` 识别面板，`GET /api/stats/summary` 读取报表。若报表返回 403，请核对管理接口访问控制和 Key 权限。
+- `GET /api/accounts` 补齐尚未产生请求的可见账号。目录返回 403 或 404 时只能展示报表中可识别的账号。
+- `GET /api/accounts/usage/snapshot` 只读已有额度。提示暂无快照时，先在 Agent2API 查询对应账号额度，再刷新 Relay。Relay 不主动向上游查询余额。
+
+首页按网关、渠道、账号展开。同站多个 Key 只统计一次。仅在额度读数齐全且单位一致时合计。余额和消耗的采样时间分别标注，可悬停查看。报表只统计网关流量，排除本机直连。网关和 Mac 的报表日期应一致。美元估算仅供参考，定价不全时保留用量，费用留空。
+
+</details>
+
+## 日常使用
+
+<p align="center">
+  <img src="docs/screenshots/overview.png" width="300" alt="消费总览，按个人、工作分组显示当日金额、覆盖账户数和账户明细">
+  &nbsp;
+  <img src="docs/screenshots/accounts.png" width="300" alt="设置的账户页，支持多选、排序和管理已隐藏账户">
+</p>
+
+| 想做什么 | 操作 |
+|---|---|
+| 查看当日和月度消费 | 点击首页「今日消费」，切换「当日消费」和「月度消费」。按分组、账户和原币种查看已记录金额与覆盖范围。 |
+| 找到某个账号 | 单账户站点直接打开详情，多账户站点点击展开。搜索和分组只筛选列表，站点合计保持完整范围。 |
+| 查看某日模型用量 | 在详情中点选或拖动近 7 日趋势。网关子账户只展示自己的数据，右键选择「查看网关详情」可看网关模型。 |
+| 补齐历史 | 在「设置 → 账户」打开账号右侧菜单，点「编辑账号」，再选择「回填近 7 日」或「回填近 30 日」。先保存地址或凭据修改。范围包含今天，回填只查此前 6 或 29 天，今天由正常刷新更新。 |
+| 刷新与取消 | 首页右下角刷新全部账户与汇率，刷新时可取消。右键账号选「立即刷新」可单独更新。 |
+| 整理账户 | 「设置 → 账户」可上下移动或多选分组、隐藏、启停。排序立即保存，首页置顶优先。隐藏后仍刷新，停用后停止采集。删除需要单独确认，启用同步后删除标记会传到其他设备。 |
+| 隐藏金额 | 点击首页眼睛按钮隐藏金额、积分和概览趋势。共享屏幕前还可在「设置 → 常规」关闭菜单栏的「显示今日消耗」。 |
+
+### 刷新与提醒
+
+- **数据**　自动刷新默认每 5 分钟，可输入 1～1440 的整数分钟。额度与汇率默认每周刷新，可选每天、每周、每月或仅手动。历史默认保留一年，可选一个月、半年、一年或永久。缩短保留期会清理更早记录。
+- **常规**　设置外观、菜单栏、基准币种和低余额提醒。低余额初始阈值为 20，更改默认值只影响新建的同币种账户。可在编辑账户时单独调整阈值。美元账户可手动设置 USD→CNY 汇率，留空恢复自动。
+- **月预算**　在添加或编辑计费账户时按原币设置，留空关闭。到「数据」开启预算通知，消费达到 80% 和 100% 时提醒。网关积分、额度和估算不参与月预算。
+- **快捷键**　在这里检查通知授权、发送测试通知、设置登录启动、授权同步及备份目录。可分别绑定「显示/隐藏面板」和「刷新全部账户」。
+
+## 数据与隐私
+
+**凭据以明文 JSON 存在本机。** Relay 使用文件权限保护凭据，目录为 `0700`，文件为 `0600`，没有使用 Keychain 或额外的文件加密。不要共享凭据文件，也不要把整个应用支持目录放进云盘。Relay 自身的同步、备份、配置导出、CSV 和诊断都排除凭据正文。
+
+| 目的 | 入口 | 数据范围与影响 |
+|---|---|---|
+| 在两台 Mac 间同步 | 两台设备分别在「快捷键」选择同一个 iCloud Drive「文稿/Relay」目录，再到「同步」启用文件同步 | 当前代码将账户配置、设置、快照、日/模型汇总和删除标记写入 `relay-sync-v1.json`。新设备需重新填写凭据。 |
+| 只迁移配置 | 「同步 → 配置迁移」导出或导入 JSON | 仅账户配置和设置，不含历史。导入前预览差异，文件中没有的本机账户会保留。 |
+| 恢复到备份状态 | 「同步 → 本机备份」立即备份或预览恢复 | 包含配置、设置、快照、历史与删除记录。常规恢复替换当前非秘密数据，确认前请核对备份时间。运行期间每日自动备份，正常保留最近 5 份。 |
+| 用表格分析消费 | 「同步 → 消费记录 → 导出 CSV」选择账户和起止日期 | 仅导出有记录的货币消费日，保留原币。未知金额留空并标为 `unknown`，实际零值为 `0`。不导出网关积分和估算。 |
+| 反馈问题 | 「关于」预览并导出脱敏诊断 | 只包含版本、分类、数量等信息，排除账户标识、站点、路径、原始错误和凭据。由用户保存，不自动上传。 |
+
+配置、备份和同步文件中仍可能有账户名、站点或用量信息，请妥善保管。导入和常规恢复前会先备份当前数据。只有账户 ID、供应商、站点来源均一致时才复用本机凭据。导入、恢复不会替另一台 Mac 开启同步或授予目录权限。
+
+<details>
+<summary>本地路径、同步冲突与损坏库恢复</summary>
+
+- 业务数据与凭据分别位于 `~/Library/Application Support/cloud.dinghao.relay/` 下的 `relay-local-v1.json` 和 `relay-credentials-v1.json`。
+- 默认备份目录为 `~/Library/Application Support/Relay/Backups`。在「快捷键」更换目录时，Relay 在所选目录中创建 `RelayBackups` 子目录，复制并校验后才清理旧备份。搬移未完成时，请按提示重新授权，再到「同步」重试。
+- iCloud 不可用时仍可使用本机数据。发生冲突后，先核对候选内容，再选择「保留本机」「保留远端」或可用的「接受合并结果」。冲突副本不会自动删除。
+- 本地库加载失败时先尝试重新读取。若确认文件已损坏，可从故障提示进入备份恢复。Relay 会保留损坏原件，恢复后关闭同步并要求重填凭据。不可读文件和未知版本不走此恢复流程。
+
+</details>
+
+## 常见问题
+
+**有余额，为什么首页的今日消费显示「—」？**
+
+余额和消费分别判断。只要有一个启用且未隐藏的计费账户缺少今日金额、快照过期或无法可靠换算，首页就不显示部分合计。只填写 DeepSeek API Key 是常见原因。点「今日消费」仍可查看已有记录和覆盖范围。仅添加网关时不展示货币消费卡片。
+
+**为什么有的日期断线，或显示「今日已记录」？**
+
+断线表示缺少可核实的日记录。可在编辑账户时尝试回填，供应商未保留的数据无法补出。「今日已记录」表示样本或时间窗口不完整，例如网关从中午才开始记录。悬停可查看采样时间和覆盖情况。
+
+**通知开关已打开，为什么没有收到提醒？**
+
+先在「快捷键」检查系统授权并发送测试通知，再检查「常规」或「数据」里的业务开关。隐藏、停用、数据过期或币种不符时不会触发对应提醒。低余额按账户每天去重，预算按账户、月份、预算值、币种和阈值去重。
+
+**可以添加任意兼容 OpenAI 的站点吗？**
+
+目前只能选择上表中的四种供应商。不同站点的余额和用量接口各不相同，只有模型调用兼容性无法保证能查到账单。
+
+## 开发与验证
+
+项目使用 Swift Package Manager，最低部署目标为 macOS 27.0，无第三方 Swift Package 依赖。在仓库根目录使用能编译本项目的 macOS Swift 工具链执行以下命令。
 
 ```bash
+swift build
 swift run Relay
 ```
 
-直接运行裸 SwiftPM 可执行文件时，应用仍可使用菜单栏和本地业务功能，但以下能力可能受限：
-
-- 全局快捷键需要打包为 `.app` 才能注册。
-- 登录项需要有效的应用包身份。
-- 正式发布包应使用 `scripts/package-app.sh` 创建 `Relay.app`。
-
-## 验证
-
-### 离线回归检查
+`swift run Relay` 启动实际应用，会使用本机数据。只想查看界面时，运行下面的独立预览。它使用内存账户和示例数据，不连接供应商，可切换页面及深浅外观。
 
 ```bash
-SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
-scripts/test-regressions.sh
+bash scripts/preview-ui.sh --run
 ```
 
-该脚本使用 `swiftc` 编译独立检查程序，不访问供应商接口、不需要真实凭据、不依赖 XCTest。当前覆盖：
-
-- 凭据加载、重试、原子写入与 0700/0600 权限；
-- repository 写入失败时的内存/磁盘一致性；
-- 账户导入、凭据替换和回滚；
-- 账户级手动汇率、离线汇总和同步隔离；
-- 同步合并、删除 tombstone、损坏/未知版本保护；
-- 账户覆盖完整性、跨日/时区处理和设置保存失败；
-- Pipio 看板、模型 Token/缓存占比、今日消费和菜单栏展示；
-- 面板用量解码、按日替换、回填和历史保留策略；
-- 并发调度、取消时序、配置变更保护、共享冷却和健康分类；
-- 更新包完整性、下载来源/版本绑定、校验失败清理；
-- 历史索引与存储诊断、图表选择和稀疏标注。
-
-### 独立离线契约
+如果本机 Command Line Tools 默认 SDK 报 `SwiftUIMacros` 缺失，且已安装项目验证过的 26.5 SDK，可为单次命令指定 SDK。部署目标仍为 macOS 27。隔离缓存的构建命令见[项目上下文](docs/AI_CONTEXT.md#构建与验证)。
 
 ```bash
-SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
-scripts/test-contracts.sh
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk bash scripts/preview-ui.sh --build-only
 ```
 
-分别运行 DeepSeek 用量、全局快捷键、同步冲突契约，以及 GUI 会话判断 fixture。使用隔离的临时目录，不使用网络或真实凭据。
+### 常用检查
 
-### 窗口导航检查
+| 命令 | 覆盖范围 |
+|---|---|
+| `scripts/test-regressions.sh` | 供应商样例、刷新调度、历史与预算、同步、存储恢复、导入导出、更新及图表 |
+| `scripts/test-contracts.sh` | DeepSeek 用量、全局快捷键、同步冲突与图形会话判断 |
+| `scripts/test-provider-redirects.sh` | 本机回环服务上的供应商重定向与认证边界 |
+| `scripts/test-window-navigation.sh --build-only` | 只编译窗口检查。已登录图形会话使用 `--run`，退出码 77 表示跳过 |
+| `scripts/verify-icloud-sync.sh --mode deterministic` | 验证同步样例。退出码 2 表示缺少真实第二台 Mac 的证据 |
+| `scripts/package-app.sh` | 在 `.build/package/` 生成 arm64 应用、DMG、ZIP、构建信息和 SHA-256 文件 |
 
-```bash
-SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
-scripts/test-window-navigation.sh
-```
+检查使用独立 Swift 程序和脚本。真实供应商对账、系统授权、双 Mac 同步、发布下载和安装升级需在相应环境单独验收。发布流程与版本规则见 [CI 与发布](docs/CI_RELEASE.md) 和 [GitHub Actions 配置](.github/workflows/build.yml)。
 
-可追加 `--build-only` 仅编译，或 `--check-session` 只检测会话；无有效图形会话明确跳过并返回 77，不算 GUI 通过。实际执行需要已登录的 macOS 图形会话，使用模拟内存数据验证设置、添加、编辑、详情页面的关闭/隐藏/恢复/替换行为；不会调用供应商接口。
+### 代码与文档
 
-### iCloud 同步基线
-
-```bash
-scripts/verify-icloud-sync.sh --mode deterministic
-```
-
-该检查可以验证 schema、凭据排除、删除 tombstone、冲突副本保留和云端不可用时本地数据可用。默认 deterministic 模式会将“真实第二台 Mac 验证”标记为 blocked 并返回非零状态，这是刻意设计，不能把 fixture 结果当作真实多设备验收。真实双 Mac 验收请按 `docs/verification/icloud-multidevice.md` 执行。
-
-## 打包与发布
-
-```bash
-scripts/package-app.sh
-```
-
-默认产物写入 `.build/package/`：
-
-- `Relay-<version>-macos-arm64.zip`
-- `Relay-<version>-macos-arm64.dmg`
-- `Relay-<version>-metadata.txt`
-- `Relay-<version>-sha256.txt`
-
-打包脚本会构建 arm64 可执行文件、生成 `Relay.app`、复制 `Resources/AppIcon.icns`、写入 Bundle ID `cloud.dinghao.relay` 并进行 ad-hoc 签名。当前发布路线是 GitHub Releases，不使用 Developer ID 签名和公证；首次打开可能需要用户在“隐私与安全性”中手动放行。
-
-版本规则：
-
-- `vX.Y.Z` 标签使用去掉 `v` 后的语义化版本；
-- 普通分支默认使用 `0.1.<Git 提交总数>`；
-- `CFBundleVersion` 始终使用完整 Git 历史计算的提交数；
-- 可用 `RELAY_VERSION` 覆盖营销版本。
-
-GitHub Actions 在 PR、`main` push、版本标签和手动运行时执行构建；`main` push 成功后按提交数创建 Release，上传 ZIP、DMG、metadata 和 SHA-256 校验文件；打包后与上传产物下载后均复算校验值。CI 使用 `xcode-27` arm64 runner，并要求完整 Git 历史。
-
-## 应用内更新
-
-Relay 从 `DavisDing/Relay` 的 GitHub Releases API 检查版本，仅接受包含 `macos-arm64.dmg` 或 `macos-arm64.zip` 的更高版本。用户确认后下载到当前用户的 `~/Downloads`，下载完成后由用户退出 Relay 并手动替换安装。
-
-下载前重新读取精确 Release tag，优先使用资产 digest，否则使用同 Release 的版本化 checksum；校验来源、版本、可用文件长度与 SHA-256 后才交付文件。缺少或不匹配的校验值会阻止应用内下载，手动安装仍可用。
-
-已明确不使用 Developer ID 或公证；继续 ad-hoc 签名和手动安装。哈希校验是同源未签名的完整性核对，不是独立的发布者身份认证。没有静默更新或自动重启。
-
-## 已知限制与未完成验收
-
-1. 凭据文件不是 Keychain 或加密保险箱，属于已确认的安全降级。
-2. DeepSeek 历史用量依赖平台内部接口和手动 `userToken`，该接口可能变化；官方余额不受此影响。
-3. WorkBuddy2API Panel 用量受面板记录范围、时区、分桶和保存状态影响。缺失的历史日期留空，不按零消耗处理。
-4. iCloud 同步的真实第二台 Mac 验收尚未完成；2026-10-09 按用户决定跳过本轮验收，fixture 只能证明确定性数据契约。
-5. 未实现自定义 OpenAI 兼容站点和配置导入/导出。
-6. 本项目当前不做充值、扣费、模型代理、税务分析或账单对账。
-
-## 相关文档
-
-- [需求与验收](docs/REQUIREMENT.md)
-- [技术设计](docs/DESIGN.md)
-- [长期项目上下文](docs/AI_CONTEXT.md)
-- [凭据存储安全设计](docs/SECURITY_DESIGN.md)
-- [CI 与发布](docs/CI_RELEASE.md)
-- [iCloud 多设备验证](docs/verification/icloud-multidevice.md)
-- [DeepSeek 用量工作流](docs/workstreams/deepseek-usage.md)
-- [全局快捷键工作流](docs/workstreams/global-shortcut.md)
-- [iCloud 冲突工作流](docs/workstreams/icloud-conflict.md)
+- [应用入口](Sources/Relay/main.swift) · [界面](Sources/Relay/UI) · [业务与供应商适配](Sources/Relay/Services) · [数据模型](Sources/Relay/Models) · [本地存储](Sources/Relay/Persistence) · [测试](Tests)
+- [需求与验收](docs/REQUIREMENT.md) · [技术设计](docs/DESIGN.md) · [项目上下文](docs/AI_CONTEXT.md) · [iCloud 双机验证](docs/verification/icloud-multidevice.md)
