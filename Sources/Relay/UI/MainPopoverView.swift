@@ -325,7 +325,7 @@ public struct MainPopoverView: View {
         let expanded = expandedSections.contains(section.id)
         let isAgent = kind == .agent2api
         let usage = isAgent ? nil : section.creditUsage
-        let warnings = section.accounts.filter { $0.status != .ok }.count
+        let warnings = section.warningCount
         let quota = agentQuota(kind, accounts: section.accounts, channel: true)
         let consumption = quota?.consumption ?? RelayNumberFormatter.creditConsumption(usage, hidden: homeAmountsHidden)
         let value = quota?.compact ?? amount(section.availablePoints.map { RelayNumberFormatter.compactDecimal($0) + " 积分" } ?? "—")
@@ -465,7 +465,7 @@ public struct MainPopoverView: View {
                                 Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(.secondary)
                             }
                             if let message = health.summary {
-                                Image(systemName: "exclamationmark.triangle.fill")
+                                Image(systemName: health.isInactive ? "pause.circle" : "exclamationmark.triangle.fill")
                                     .font(.system(size: 9)).foregroundStyle(statusColor(account.status))
                                     .help(message).accessibilityLabel(message)
                             }
@@ -579,8 +579,10 @@ public struct MainPopoverView: View {
         let id = account.parentAccountID ?? UUID(uuidString: account.id)
         return AccountHealthPresentation(account: account, health: id.map { store.health(for: $0) })
     }
-    private func healthMessage(_ account: AccountModel) -> String? { healthPresentation(account).summary }
+    private func healthMessage(_ account: AccountModel) -> String? {
+        account.status.needsAttention ? healthPresentation(account).summary : nil
+    }
     private func statusColor(_ status: AccountStatus) -> Color {
-        switch status { case .ok: return .secondary; case .warning, .retrying: return .orange; case .error: return .red }
+        switch status { case .ok, .inactive: return .secondary; case .warning, .retrying: return .orange; case .error: return .red }
     }
 }

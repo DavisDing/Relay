@@ -171,10 +171,11 @@ enum WorkBuddy2APIContractChecks {
 
     @MainActor private static func verifyMonthlyCoverage(account: AccountConfiguration, rate: AccountRate,
                                                         calendar: Calendar, now: Date) async throws {
-        func snapshot(since: String = "2026-03-05T00", available: Int = 100, auth: String = "ok") async throws -> ProviderSnapshot {
+        func snapshot(since: String = "2026-03-05T00", available: Int = 100, auth: String = "ok",
+                      paused: Bool = false, failures: Int = 0) async throws -> ProviderSnapshot {
             let status = Data("""
             {"credits":{"available":\(available)},"accounts":[{"uid":"a-1","credits":100,"auth_state":"\(auth)",
-            "consecutive_fails":0,"disabled":false,"cooling":false}]}
+            "consecutive_fails":\(failures),"paused":\(paused),"disabled":false,"cooling":false}]}
             """.utf8)
             let client = WorkBuddyFixtureClient(statusPayloads: [status], since: since)
             return try await WorkBuddy2APIAdapter(client: client).fetchSnapshot(for: account,
@@ -216,11 +217,27 @@ enum WorkBuddy2APIContractChecks {
                 RelayNumberFormatter.creditConsumption(site, hidden: true) == "今日消耗 ••••",
                 "Home distinguishes measured amounts, partial coverage and hidden amounts")
         }
+        try display(try await snapshot(paused: true))
+        guard let paused = store.dashboardAccounts.first else {
+            throw WorkBuddyCheckFailure(description: "Missing paused child")
+        }
+        let presentation = AccountHealthPresentation(account: paused, health: store.health(for: account.id))
+        let group = SiteAccountGroup.groups(parents: store.accounts, dashboardAccounts: store.dashboardAccounts,
+            configurations: store.accountConfigurations).first
+        try workBuddyVerify(paused.status == .inactive("暂停选号") && paused.availablePoints == 100 &&
+            presentation.isInactive && presentation.summary == "暂停选号" && presentation.detail.contains("暂停选号") &&
+            store.accountDetail(for: paused.id)?.account.status == paused.status &&
+            group?.warningCount == 0 && group?.sections.first?.warningCount == 0 && !store.hasAnyWarning,
+            "A pause alone preserves points and status without region, site or menu alerts")
+        try display(try await snapshot(paused: true, failures: 2))
+        try workBuddyVerify(store.dashboardAccounts.first?.status == .error("连续失败 2 次") && store.hasAnyWarning,
+            "A pause must not hide current call failures")
+        try display(try await snapshot(paused: true))
         store.updateTemporalPresentation(at: now.addingTimeInterval(86400))
         try workBuddyVerify(store.health(for: account.id).freshness == .stale && store.hasAnyWarning, "Expired cache still warns")
         try workBuddyVerify(store.creditTotal(consumed: true).value == nil &&
             store.dashboardAccounts.first?.consumedPointsToday == nil, "Old usage cannot become today's credits")
-        let reauth = try await snapshot(auth: "reauth")
+        let reauth = try await snapshot(auth: "reauth", paused: true)
         try display(reauth)
         try workBuddyVerify(store.dashboardAccounts.first?.status == .error("需要重新登录") && store.hasAnyWarning,
             "A real child authentication problem remains visible")

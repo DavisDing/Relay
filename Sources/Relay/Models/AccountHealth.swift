@@ -76,21 +76,24 @@ public struct AccountHealth: Sendable, Equatable {
 /// Keep a child's upstream state visible even when fetching its gateway succeeds.
 /// The same text is used in home rows, detail footers and accessibility hints.
 public struct AccountHealthPresentation: Sendable, Equatable {
+    public let isInactive: Bool
     public let summary: String?
     public let detail: String
     public let subAccountStatusMessage: String?
 
     public init(account: AccountModel, health: AccountHealth?) {
         let statusMessage: String?
+        if case .inactive = account.status { isInactive = true } else { isInactive = false }
         switch account.status {
-        case .ok: statusMessage = nil
-        case .warning(let message), .error(let message): statusMessage = message
-        case .retrying(let seconds): statusMessage = "\(seconds)s 后重试"
-        }
-        switch account.status {
-        case .warning(let message), .error(let message):
+        case .ok:
+            statusMessage = nil
+            subAccountStatusMessage = nil
+        case .inactive(let message), .warning(let message), .error(let message):
+            statusMessage = message
             subAccountStatusMessage = account.parentAccountID == nil ? nil : message
-        case .ok, .retrying: subAccountStatusMessage = nil
+        case .retrying(let seconds):
+            statusMessage = "\(seconds)s 后重试"
+            subAccountStatusMessage = nil
         }
         if let subAccountStatusMessage {
             summary = subAccountStatusMessage

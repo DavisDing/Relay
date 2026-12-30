@@ -43,7 +43,7 @@ private actor AgentFixture: HTTPClient {
             "hiddenAccounts":{"total":0},"accounts":[
             {"id":"private-A","displayName":"Alpha","provider":"qoder","enabled":true,"email":"private-mail","editionLabel":"Pro"},
             {"id":"private-B","displayName":"Beta private-A","nickname":"Beta","provider":"qoder","editionLabel":"private-C Plus","needsRelogin":true},
-            {"id":"private-C","displayName":"Idle","provider":"trae","enabled":false}]}}
+            {"id":"private-C","displayName":"Idle","provider":"trae","enabled":false,"available":false}]}}
             """#)
         }
         if url.path == "/api/accounts/usage/snapshot", key == "fixture-key", url.query == nil {
@@ -263,8 +263,13 @@ enum Agent2APIContractChecks {
             configurations: store.accountConfigurations, query: "Alpha").first
         let section = site?.sections.first
         try check(site?.accounts.count == 3 && section?.title == "Qoder" && section?.matches.count == 1
-                  && section?.accounts.count == 2 && section?.agentUsage?.tokens == 400 && site?.warningCount == 2,
+                  && section?.accounts.count == 2 && section?.agentUsage?.tokens == 400 && site?.warningCount == 1,
                   "Search preserves full channel and site totals")
+        let disabled = AccountHealthPresentation(account: idle, health: store.health(for: account.id))
+        try check(idle.status == .inactive("已停用") && disabled.isInactive && disabled.summary == "已停用"
+                  && store.accountDetail(for: idle.id)?.account.status == idle.status
+                  && beta.status == .error("需要重新登录") && section?.warningCount == 1 && store.hasAnyWarning,
+                  "Explicit disablement is neutral while a sibling still needs login")
         try check(section?.agentBalance == quota.available, "Channel balance includes all accounts")
         let home = AgentQuotaPresentation(AgentDashboardQuota([alpha]), hidden: false)
         try check(home.compact == "123.50 魔粒" && home.consumption == "今日已记录 3.50 魔粒",
@@ -309,6 +314,8 @@ enum Agent2APIContractChecks {
         try check(SiteAccountSection(id: "test", title: "", accounts: [alpha, idle], matches: [alpha]).agentBalance == nil,
                   "Never show an incomplete channel balance")
         store.updateTemporalPresentation(at: snapshot.fetchedAt.addingTimeInterval(86400))
+        try check(store.dashboardAccounts.first { $0.id == idle.id }?.status == .warning("使用上次成功数据"),
+                  "A disabled account must not mask a stale gateway")
         try check(store.dashboardAccounts.allSatisfy { $0.agentToday == nil && $0.agentChannelToday == nil && $0.agentBalance == nil },
                   "Previous day is not shown as live usage")
         try check(store.agentUsage(for: [account.id]) == nil, "Stale day")

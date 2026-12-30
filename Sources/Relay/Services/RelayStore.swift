@@ -834,7 +834,9 @@ public final class RelayStore: ObservableObject {
         model.agentMember = member
         if case .error = parent.status { return model }
         if member.needsRelogin == true { model.status = .error("需要重新登录") }
-        else if member.enabled == false { model.status = .warning("已停用") }
+        else if member.enabled == false {
+            if parent.status == .ok { model.status = .inactive("已停用") }
+        }
         else if member.available == false { model.status = .warning("账号不可用") }
         let calendar = BudgetService.calendar(for: .agent2api, fallback: self.calendar)
         if parent.isEnabled, snapshot.isCurrent(at: presentationDate, maximumAge: maximumSnapshotAge),
@@ -870,7 +872,6 @@ public final class RelayStore: ObservableObject {
         else if child.panelInfo?.authState == "restricted" { status = .error("账号受限") }
         else if child.panelInfo?.authState == "reauth" { status = .error("需要重新登录") }
         else if child.disabled || child.panelInfo?.authState == "disabled" { status = .warning("已停用") }
-        else if child.paused { status = .warning("暂停选号") }
         else if child.panelInfo?.capped == true { status = .warning("已达日限额") }
         else if child.panelInfo?.reserveBlocked == true { status = .warning("已达保留积分") }
         else if child.cooling { status = .warning("冷却中") }
@@ -878,6 +879,7 @@ public final class RelayStore: ObservableObject {
         else if child.panelInfo?.authState == "session_dead" { status = .warning("会话异常") }
         else if child.panelInfo?.authState == "renew_dead" { status = .warning("续期失效") }
         else if child.panelInfo?.authState != "ok" { status = .warning("认证状态未知") }
+        else if child.paused && parent.status == .ok { status = .inactive("暂停选号") }
         else { status = parent.status }
         let consumed = currentPanelPoints(snapshot, uid: child.externalID, realm: child.panelInfo?.realm)
         return AccountModel(
@@ -1049,12 +1051,7 @@ public final class RelayStore: ObservableObject {
     }
 
     public var hasAnyWarning: Bool {
-        dashboardAccounts.contains { account in
-            switch account.status {
-            case .ok: return false
-            case .warning, .error, .retrying: return true
-            }
-        }
+        dashboardAccounts.contains { $0.status.needsAttention }
     }
 
     private func startAutomaticRefresh(refreshImmediately: Bool = false) {

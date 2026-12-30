@@ -727,6 +727,7 @@ public struct AccountDetailView: View {
         if let health, health.phase.isActive { return "arrow.triangle.2.circlepath" }
         if health?.issue != nil || health?.freshness == .stale { return "exclamationmark.circle" }
         switch account.status {
+        case .inactive: return "pause.circle"
         case .ok: return account.lastUpdated == nil ? "clock" : "checkmark.circle"
         default: return "exclamationmark.circle"
         }
@@ -738,6 +739,7 @@ public struct AccountDetailView: View {
         if health?.freshness == .stale { return .orange }
 
         switch account.status {
+        case .inactive: return .secondary
         case .ok: return .green
         case .warning, .retrying: return .orange
         case .error: return .red

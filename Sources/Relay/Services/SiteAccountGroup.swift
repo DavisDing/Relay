@@ -43,6 +43,8 @@ struct SiteAccountSection: Identifiable, Sendable {
     let accounts: [AccountModel]
     let matches: [AccountModel]
 
+    var warningCount: Int { accounts.filter { $0.status.needsAttention }.count }
+
     var agentUsage: Agent2APIUsage? { accounts.first?.agentChannelToday }
     var agentBalance: AgentQuotaAmount? { AgentDashboardQuota(accounts, channel: true).available }
 
@@ -93,7 +95,7 @@ public struct SiteAccountGroup: Identifiable, Sendable {
         Set(parents.filter { $0.isEnabled }.compactMap { UUID(uuidString: $0.id) })
     }
     public var warningCount: Int {
-        accounts.filter { if case .ok = $0.status { return false }; return true }.count
+        accounts.filter { $0.status.needsAttention }.count
     }
 
     public static func groups(

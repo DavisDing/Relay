@@ -40,6 +40,7 @@ RelayStore / AccountService / RefreshScheduler / RefreshCoordinator
 - 单账户失败不会覆盖其他账户或上一次成功快照。未知、未支持和真实的零值保持区分。金额汇总排除 stale、超过两倍刷新间隔（至少 120 秒）或超前超过 60 秒的快照；详情保留缓存，今日及月份按供应商日历失效，DeepSeek 固定 UTC+8。
 - `RecoverableLocalRepository` 把启动读取失败分为不可读、损坏和版本不支持；故障态禁止写入，提供重新读取与损坏库备份恢复入口，不回退到可写空库；恢复保留原件，重新分配凭据引用并关闭同步，不覆盖不可读文件或未知版本。
 - `AccountHealth` 是运行期状态，区分凭据、权限、限流、网络、供应商、响应不兼容和本地存储问题，不写入同步文件。
+- workbuddy2api 单纯暂停选号、Agent2API 明确停用的子账号使用中性暂停图标。区域、渠道、站点和菜单栏共用 `AccountStatus.needsAttention` 判断是否告警，保留并发的认证、调用或网关异常。
 - 详情页按稳定账户 ID 读取共享 `RelayStore`，不会保留打开时的旧数据副本；临时读取失败保留最后完整数据，确认账户删除后才关闭详情页。
 
 ### 供应商边界

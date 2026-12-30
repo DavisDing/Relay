@@ -158,6 +158,8 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 ### Agent2API 网关报表（AC-040）
 
+子账号 `enabled=false` 时将停用作为中性状态，同一记录的 `available=false` 不重复告警。需要重新登录和网关异常优先。未明确停用时仍提示不可用。
+
 依据 [上游服务端](https://github.com/aimod-cc/Agent2API/tree/ea45a84f8f46a11a1811a8cfd66745136d0041ec/desktop-tauri/src-tauri/server/src/server) 的 `http.rs`、`api/{panel,stats_api}.rs` 和 `request_stats/{aggregate,report,source_report}.rs`。测活及新凭据验证先匿名 GET `/api/panel/status`，再以 `X-API-Key` 读取 `/api/stats/summary`。用 `view=requestCount` 轻量验证权限，展示和保存的报表固定 `origin=gateway` 排除本机直连。只允许同源、同路径和相同查询的 GET。地址只保留 origin，远端要求 HTTPS。换站须重新填写 Key。
 
 常规刷新分别读取今日和本月报表，按网关返回的公历日期核对本机日界，日期不符拒绝写入。历史用 custom 闭区间批量查询前 6/29 日，有账号维度时对有活动的日期再按单日读取账号用量，跳过上游为缺日填充的无请求空行，跨日复查昨日。按日保留请求、成功数、Token、缓存比率、未知价格请求数及估算费用，模型使用日桶。独立可选网关字段随现有快照和日记录提交，旧供应商无需迁移。禁止把估算写入实际日/月消费。仅完整定价时显示对应估算。首页同站多个 Key 取最近有效网关报表，不相加。不读取对话、请求日志、账号导出或浏览器会话。报表取所选日的模型、总 Token、请求、百万 Token 估算和当日估算，缓存占比仅在日/月摘要展示。真实网关及图形验收为 `NOT_EXECUTED`。
@@ -192,7 +194,7 @@ UI 不拼供应商 URL、不解码供应商 JSON、不持有长期凭据。关�
 
 - `ProviderSubAccountSnapshot` 保持父 UUID + `uid` 标识，昵称为空显示 UID，`realm` 用于区分 cn/global。昵称或排序变化不换身份。缺失账户列表、空白或重复 UID 拒绝整份状态，保留上次快照。确认的空数组保留父入口。详情按需展示域、总额度及最近到期时间与剩余积分（`credits_earliest_expiry/credits_earliest_remaining`），忽略无效时间和未知额度。
 - 子账户可用量取 `credits`，总额度取正的 `credits_total`。停用号可用为 0，`credits_raw` 仅为历史快照。暂停选号仍可有积分。父网关取 `credits.available`，与非空、完整子项核对，不加 `snapshot` 或 `quota`。上游分别读取列表与汇总，若缺项或不一致，显示有效子项并标记部分可用，站点总数留空，下一轮重取。Relay 读取时间不代表上游余额刚刚刷新。
-- `RelayStore.makeSubAccountModel` 和 `AccountHealthPresentation` 共用状态优先级。父停用或读取失败优先，随后为受限/需重新登录/已停用（`auth_state=restricted/reauth/disabled` 或 `disabled`）、暂停选号（`paused`）、达到日限额/触发保留积分（`daily_credit_capped/reserve_blocked`）、冷却、连续失败、会话异常/续期失效（`session_dead/renew_dead`）。折叠详情保留并发状态和有效到期时间。移除 `manual_disabled` 推断，不从自由文本判断停用原因。保留 `consecutive_fails` 的未知与显式恢复，未知认证枚举不报正常。网关同步成功不清除子账户告警。
+- `RelayStore.makeSubAccountModel` 优先展示父停用或读取失败，随后为受限/需重新登录/已停用（`auth_state=restricted/reauth/disabled` 或 `disabled`）、达到日限额/触发保留积分（`daily_credit_capped/reserve_blocked`）、冷却、连续失败、会话异常/续期失效（`session_dead/renew_dead`）。仅在子账号和网关均无异常时，暂停选号（`paused`）显示为中性状态。折叠详情保留并发状态和有效到期时间。移除 `manual_disabled` 推断，不从自由文本判断停用原因。保留 `consecutive_fails` 的未知与显式恢复，未知认证枚举不报正常。网关同步成功不清除子账户告警。
 - `daily_credit_spent/limit` 仅解释网关的 UTC+8 日限额，限额 0 表示未开启。它与本机日用量分开。余额变动可能含奖励或过期，`credit_history` 有条数限制，不用余额差、`token_usage` 或签到推算消耗与收入。
 
 #### 用量口径

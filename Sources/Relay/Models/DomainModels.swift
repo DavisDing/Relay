@@ -44,9 +44,17 @@ public extension ProviderKind {
 
 public enum AccountStatus: Sendable, Equatable {
     case ok
+    case inactive(String)
     case warning(String)
     case error(String)
     case retrying(seconds: Int)
+
+    var needsAttention: Bool {
+        switch self {
+        case .ok, .inactive: return false
+        case .warning, .error, .retrying: return true
+        }
+    }
 }
 
 public struct AccountModel: Identifiable, Sendable {

@@ -193,8 +193,8 @@ enum AccountDetailRefreshChecks {
         try check(updated.account.availablePoints == 125 && updated.account.name == "New child", "Resolve child by non-UUID ID")
         try check(!updated.account.disabled && updated.account.paused && updated.account.cooling && updated.account.lastUpdated == now,
                   "Refresh gateway status and timestamp")
-        guard case .warning("暂停选号") = updated.account.status else {
-            throw DetailRefreshFailure(message: "pause takes precedence over cooling")
+        guard case .warning("冷却中") = updated.account.status else {
+            throw DetailRefreshFailure(message: "pause must not hide a simultaneous cooldown")
         }
         let parentDetail = try requireDetail(store, parent.id.uuidString)
         try check(!updated.account.showsModelUsage && updated.modelUsages.isEmpty &&
